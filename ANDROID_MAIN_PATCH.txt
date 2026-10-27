@@ -1,0 +1,79 @@
+ShareCare Android/mobile sender patch
+=====================================
+
+Do NOT replace lib/main.dart with a different full main.dart. Apply the following small edits to your existing main.dart so your session-token feature and other local changes are preserved.
+
+1. Add this import near the other project imports:
+
+import 'transfer/folder_archive_service.dart';
+
+2. In class _HomeScreenState, add the method below after _pickFiles() and before _openSender():
+
+  Future<void> _pickFolder() async {
+    if (_isPickingFiles) return;
+
+    setState(() {
+      _isPickingFiles = true;
+    });
+
+    try {
+      final PlatformFile? archive =
+          await FolderArchiveService.pickAndCreateZip();
+      if (archive == null || !mounted) return;
+
+      final String key = archive.path ?? archive.name;
+      final bool alreadySelected = _selectedFiles.any(
+        (PlatformFile existing) => (existing.path ?? existing.name) == key,
+      );
+
+      if (!alreadySelected) {
+        setState(() {
+          _selectedFiles.add(archive);
+        });
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('Folder packaged: ${archive.name}')),
+          );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not package folder: $error')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isPickingFiles = false;
+        });
+      }
+    }
+  }
+
+3. In _buildSelectionCard(), locate this existing line:
+
+          const SizedBox(height: AppSpacing.md),
+          PressableScale(
+            enabled: hasFiles,
+
+Insert the following block immediately BEFORE that SizedBox (the one directly before PressableScale):
+
+          OutlinedButton.icon(
+            onPressed: _isPickingFiles ? null : _pickFolder,
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: Text(
+              _isPickingFiles ? 'Preparing folder...' : 'Send a folder',
+            ),
+          ),
+
+          const SizedBox(height: AppSpacing.md),
+
+IMPORTANT:
+- The block should be inserted before the EXISTING SizedBox / PressableScale pair. Avoid leaving duplicate SizedBox widgets in the wrong place.
+- Do not remove the Continue to connect button or any current sender/receiver code.
+- The helper uses the existing saf package on Android and file_picker on Windows.
+- Folder archives are named *.sharecare-folder.zip so the receiver can distinguish them from ordinary ZIP files in the next step.

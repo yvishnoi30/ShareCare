@@ -323,6 +323,22 @@ class _HomeScreenState extends State<HomeScreen> {
     return total;
   }
 
+  String? _fileIdentity(PlatformFile file) {
+    final String? path = file.path;
+    if (path != null && path.isNotEmpty) {
+      return 'path:$path';
+    }
+
+    final String? identifier = file.identifier;
+    if (identifier != null && identifier.isNotEmpty) {
+      return 'id:$identifier';
+    }
+
+    // Some providers expose neither a path nor a stable identifier. In that
+    // case, don't deduplicate by name: two different files may share a name.
+    return null;
+  }
+
   Future<void> _pickFiles() async {
     if (_isPickingFiles) return;
 
@@ -335,20 +351,21 @@ class _HomeScreenState extends State<HomeScreen> {
         allowMultiple: true,
         type: FileType.any,
         withData: false,
+        withReadStream: Platform.isAndroid || Platform.isIOS,
       );
 
       if (result == null || !mounted) return;
 
       final Set<String> existing = _selectedFiles
-          .map((PlatformFile file) => file.path ?? file.name)
+          .map(_fileIdentity)
+          .whereType<String>()
           .toSet();
 
       setState(() {
         for (final PlatformFile file in result.files) {
-          final String key = file.path ?? file.name;
-          if (!existing.contains(key)) {
+          final String? key = _fileIdentity(file);
+          if (key == null || existing.add(key)) {
             _selectedFiles.add(file);
-            existing.add(key);
           }
         }
       });
@@ -380,11 +397,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (archive == null || !mounted) return;
 
-      final String key = archive.path ?? archive.name;
+      final String? key = _fileIdentity(archive);
 
-      final bool alreadySelected = _selectedFiles.any(
-        (PlatformFile existing) => (existing.path ?? existing.name) == key,
-      );
+      final bool alreadySelected =
+          key != null &&
+          _selectedFiles.any(
+            (PlatformFile existing) => _fileIdentity(existing) == key,
+          );
 
       if (!alreadySelected) {
         setState(() {
@@ -668,7 +687,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   final PlatformFile file = _selectedFiles[index];
 
                   return Padding(
-                    key: ValueKey<String>(file.path ?? file.name),
+                    key: ValueKey<String>(
+                      _fileIdentity(file) ?? '${file.name}:${file.size}:$index',
+                    ),
                     padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                     child: FileTile(
                       icon: iconForFile(file.name),

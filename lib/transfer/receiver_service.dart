@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,10 +6,7 @@ import '../platform/file_saver.dart';
 import '../utils/file_utils.dart';
 import 'transfer_models.dart';
 
-typedef TransferProgressCallback = void Function(
-  int bytes,
-  int totalBytes,
-);
+typedef TransferProgressCallback = void Function(int bytes, int totalBytes);
 
 /// Handles pairing, listing files and downloading from a ShareCare sender.
 /// Saving is delegated to the platform-specific FileSaver.
@@ -41,10 +37,7 @@ class ReceiverService {
       host: pairing.host,
       port: pairing.port,
       path: path,
-      queryParameters: <String, String>{
-        'token': pairing.token,
-        ...?extra,
-      },
+      queryParameters: <String, String>{'token': pairing.token, ...?extra},
     );
   }
 
@@ -94,17 +87,14 @@ class ReceiverService {
     void Function(String safeName)? onDownloaded,
   }) async {
     if (_downloadClient != null) {
-      throw const TransferException(
-        'Another download is already in progress.',
-      );
+      throw const TransferException('Another download is already in progress.');
     }
 
     _cancelRequested = false;
 
     final String safeName = safeReceivedFileName(file.name);
 
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = connectTimeout;
+    final HttpClient client = HttpClient()..connectionTimeout = connectTimeout;
 
     _downloadClient = client;
 
@@ -113,12 +103,7 @@ class ReceiverService {
     try {
       staged = await fileSaver.createStagedFile(safeName);
 
-      await _download(
-        client,
-        file,
-        staged.file,
-        onProgress,
-      );
+      await _download(client, file, staged.file, onProgress);
 
       onDownloaded?.call(safeName);
 
@@ -155,23 +140,18 @@ class ReceiverService {
     TransferProgressCallback? onProgress,
   ) async {
     final HttpClientRequest request = await client.getUrl(
-      _uri('/download', <String, String>{
-        'id': file.id,
-      }),
+      _uri('/download', <String, String>{'id': file.id}),
     );
 
-    final HttpClientResponse response =
-        await request.close().timeout(responseTimeout);
+    final HttpClientResponse response = await request.close().timeout(
+      responseTimeout,
+    );
 
     if (response.statusCode != HttpStatus.ok) {
-      final String body =
-          await response.transform(utf8.decoder).join();
+      final String body = await response.transform(utf8.decoder).join();
 
       throw TransferException(
-        _statusMessage(
-          response.statusCode,
-          _extractError(body),
-        ),
+        _statusMessage(response.statusCode, _extractError(body)),
       );
     }
 
@@ -205,8 +185,9 @@ class ReceiverService {
 
     try {
       // Stream to disk instead of loading the entire file into memory.
-      final Stream<List<int>> counted =
-          response.timeout(idleTimeout).map((List<int> chunk) {
+      final Stream<List<int>> counted = response.timeout(idleTimeout).map((
+        List<int> chunk,
+      ) {
         received += chunk.length;
         report();
         return chunk;
@@ -236,16 +217,14 @@ class ReceiverService {
   }
 
   Future<Map<String, dynamic>> _getJson(String path) async {
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = connectTimeout;
+    final HttpClient client = HttpClient()..connectionTimeout = connectTimeout;
 
     try {
-      final HttpClientRequest request = await client.getUrl(
-        _uri(path),
-      );
+      final HttpClientRequest request = await client.getUrl(_uri(path));
 
-      final HttpClientResponse response =
-          await request.close().timeout(responseTimeout);
+      final HttpClientResponse response = await request.close().timeout(
+        responseTimeout,
+      );
 
       final String body = await response
           .transform(utf8.decoder)
@@ -265,9 +244,7 @@ class ReceiverService {
             ? (decoded['error']?.toString() ?? 'Request failed')
             : 'Request failed (${response.statusCode})';
 
-        throw TransferException(
-          _statusMessage(response.statusCode, reason),
-        );
+        throw TransferException(_statusMessage(response.statusCode, reason));
       }
 
       if (decoded is! Map<String, dynamic>) {
@@ -290,8 +267,7 @@ class ReceiverService {
     try {
       final dynamic decoded = jsonDecode(body);
 
-      if (decoded is Map<String, dynamic> &&
-          decoded['error'] != null) {
+      if (decoded is Map<String, dynamic> && decoded['error'] != null) {
         return decoded['error'].toString();
       }
     } catch (_) {
@@ -332,7 +308,7 @@ class ReceiverService {
     if (error is SocketException) {
       return TransferException(
         'Could not reach the sending device. Check the network, confirm '
-        'that sharing is running, and check Windows Firewall permissions.',
+        'that sharing is running, and check the device firewall permissions.',
         cause: error,
       );
     }
@@ -360,9 +336,6 @@ class ReceiverService {
       );
     }
 
-    return TransferException(
-      'The transfer failed: $error',
-      cause: error,
-    );
+    return TransferException('The transfer failed: $error', cause: error);
   }
 }

@@ -30,9 +30,9 @@ class FolderArchiveReceiver {
     return _safeFolderName(result);
   }
 
-  /// Extracts a folder archive into [destinationDirectory] on Windows.
+  /// Extracts a folder archive into [destinationDirectory] on desktop platforms.
   /// Returns the full path to the newly created folder.
-  static Future<String> extractOnWindows({
+  static Future<String> extractOnDesktop({
     required String zipPath,
     required String destinationDirectory,
     required String suggestedFolderName,

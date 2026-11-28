@@ -3,14 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../transfer/file_selection.dart';
-import '../../transfer/folder_archive_service.dart';
 import '../../ui/instruction_card.dart';
 import '../../ui/ui.dart';
 import '../../utils/file_utils.dart';
 import 'desktop_receiver_screen.dart';
 import 'desktop_sender_screen.dart';
 
-/// Home screen for Windows (and other desktops).
+/// Home screen for desktop platforms.
 ///
 /// Wide windows show two panes (actions on the left, files on the right);
 /// narrow windows stack them.
@@ -53,43 +52,6 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not select files: $error')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isPicking = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _pickFolder() async {
-    if (_isPicking) return;
-
-    setState(() {
-      _isPicking = true;
-    });
-
-    try {
-      final PlatformFile? archive =
-          await FolderArchiveService.pickAndCreateZip();
-      if (archive == null || !mounted) return;
-
-      _selection.addAll(<PlatformFile>[archive]);
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('Folder packaged and added: ${archive.name}'),
-          ),
-        );
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not package folder: $error')),
         );
       }
     } finally {
@@ -267,7 +229,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
         ),
         const SizedBox(height: AppSpacing.md),
         Text(
-          'Send files directly between your Windows PC and other devices on '
+          'Send files directly between this computer and other devices on '
           'your local network. Nothing goes through the internet.',
           style: context.text.bodyLarge?.copyWith(
             color: scheme.onSurfaceVariant,
@@ -330,8 +292,8 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                 number: 3,
                 title: 'Connect and save',
                 description:
-                    'Android phones scan the QR code. Windows computers '
-                    'paste the pairing code and pick a save folder.',
+                    'Phones and tablets can scan the QR code. Desktop receivers can '
+                    'paste the pairing code and choose a save folder.',
               ),
             ],
           ),
@@ -342,9 +304,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
           title: 'Use the same network',
           description:
               'Connect both devices to the same Wi-Fi network or hotspot. '
-              'The first time you share, Windows may ask to allow ShareCare '
-              'through Windows Defender Firewall: choose Allow access for '
-              'private networks.',
+              'Your operating system may ask permission for ShareCare to '
+              'accept local-network connections. Allow it on trusted '
+              'networks if prompted, and check your firewall settings if '
+              'the other device cannot connect.',
         ),
       ],
     );
@@ -369,27 +332,16 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                 : null,
           ),
           const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: <Widget>[
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(160, 44),
-                ),
-                onPressed: _isPicking ? null : _pickFiles,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Add files (Ctrl+O)'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(160, 44),
               ),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(160, 44),
-                ),
-                onPressed: _isPicking ? null : _pickFolder,
-                icon: const Icon(Icons.create_new_folder_outlined),
-                label: const Text('Send folder'),
-              ),
-            ],
+              onPressed: _isPicking ? null : _pickFiles,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add files (Ctrl+O)'),
+            ),
           ),
           const SizedBox(height: AppSpacing.md),
           if (!hasFiles)

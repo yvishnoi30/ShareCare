@@ -30,8 +30,8 @@ class _FileProgress {
 }
 
 /// Desktop sender: starts the local server and shows everything a receiver
-/// needs. Android receivers scan the QR code; Windows receivers paste the
-/// pairing code or type the details.
+/// needs. Phone and tablet receivers can scan the QR code; desktop
+/// receivers can paste the pairing code or enter the connection details.
 class DesktopSenderScreen extends StatefulWidget {
   const DesktopSenderScreen({super.key, required this.files});
 
@@ -112,15 +112,16 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
       setState(() {
         _status = _service.localAddress == null
             ? 'Sharing started, but no Wi-Fi or hotspot address was found. '
-                'Connect to a network, then choose Refresh network.'
+                  'Connect to a network, then choose Refresh network.'
             : 'Waiting for a device to scan the QR code or use the pairing '
-                'code.';
+                  'code.';
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _errorMessage = error.toString();
-        _status = 'Sharing could not be started. Check your network and '
+        _status =
+            'Sharing could not be started. Check your network and '
             'try again.';
       });
     } finally {
@@ -161,7 +162,7 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
       _status = result
           ? 'ShareCare is listening on this computer.'
           : 'ShareCare is not answering on this computer. Stop sharing and '
-              'start again.';
+                'start again.';
       _isChecking = false;
     });
   }
@@ -172,7 +173,8 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
 
     setState(() {
       if (_service.isRunning && _service.localAddress == null) {
-        _status = 'No Wi-Fi or hotspot address found. Connect to a network '
+        _status =
+            'No Wi-Fi or hotspot address found. Connect to a network '
             'and try again.';
       }
     });
@@ -258,10 +260,7 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Send files'),
-        actions: const <Widget>[
-          ThemeToggleButton(),
-          SizedBox(width: 8),
-        ],
+        actions: const <Widget>[ThemeToggleButton(), SizedBox(width: 8)],
       ),
       body: SafeArea(
         top: false,
@@ -276,12 +275,12 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
               icon: Icons.shield_outlined,
               title: 'If the other device cannot connect',
               description:
-                  'The first time you start sharing, Windows may ask to allow '
-                  'ShareCare through Windows Defender Firewall. Choose Allow '
-                  'access for private networks. You can change this later in '
-                  'Windows Security, under Firewall & network protection, '
-                  'Allow an app through firewall. Both devices must be on '
-                  'the same Wi-Fi network or hotspot.',
+                  'Your operating system or firewall may ask whether ShareCare can '
+                  'accept incoming local-network connections. Allow access '
+                  'on trusted networks if prompted. If the other device still '
+                  'cannot connect, check that your firewall permits ShareCare '
+                  'and that both devices are on the same Wi-Fi network or '
+                  'hotspot.',
             );
 
             final Widget content;
@@ -369,8 +368,9 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
-            'Android: open Receive files and scan this code. '
-            'Windows: copy the pairing code from the details panel.',
+            'On a phone or tablet, open Receive files and scan this code. '
+            'On a desktop computer, open Receive files and paste the pairing '
+            'code from Connection details.',
             textAlign: TextAlign.center,
             style: context.text.bodyLarge?.copyWith(
               color: context.colors.onSurfaceVariant,
@@ -381,17 +381,17 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
           SizedBox(
             height: 284,
             child: AnimatedSwitcher(
-              duration:
-                  motionDuration(context, const Duration(milliseconds: 250)),
+              duration: motionDuration(
+                context,
+                const Duration(milliseconds: 250),
+              ),
               child: qrData != null && _service.localAddress != null
                   ? QrTile(
                       key: const ValueKey<String>('qr'),
                       data: qrData,
                       size: 260,
                     )
-                  : const QrPlaceholder(
-                      key: ValueKey<String>('placeholder'),
-                    ),
+                  : const QrPlaceholder(key: ValueKey<String>('placeholder')),
             ),
           ),
           if (running) ...<Widget>[
@@ -411,9 +411,7 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
             children: <Widget>[
               FilledButton.icon(
                 autofocus: true,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(170, 48),
-                ),
+                style: FilledButton.styleFrom(minimumSize: const Size(170, 48)),
                 onPressed: _isStarting || running ? null : _start,
                 icon: _isStarting
                     ? const SizedBox(
@@ -430,8 +428,8 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
                   _isStarting
                       ? 'Starting...'
                       : _errorMessage != null
-                          ? 'Try again'
-                          : 'Start sharing',
+                      ? 'Try again'
+                      : 'Start sharing',
                 ),
               ),
               OutlinedButton.icon(
@@ -476,8 +474,8 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
-              'This test only checks this computer. It cannot tell whether '
-              'Windows Firewall will let other devices in.',
+              'This test only checks this computer. It cannot tell whether your '
+              'firewall or network settings allow other devices to connect.',
               textAlign: TextAlign.center,
               style: context.text.bodyMedium?.copyWith(
                 color: context.colors.onSurfaceVariant,
@@ -502,7 +500,7 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
           const SectionHeader(title: 'Connection details'),
           const SizedBox(height: AppSpacing.md),
           Text(
-            'For a Windows receiver: copy the pairing code, send it to the '
+            'For a desktop receiver: copy the pairing code, send it to the '
             'other computer, and paste it on its Receive files screen.',
             style: context.text.bodyMedium?.copyWith(
               color: scheme.onSurfaceVariant,
@@ -532,8 +530,9 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
             alignment: Alignment.centerLeft,
             child: FilledButton.tonalIcon(
               style: FilledButton.styleFrom(minimumSize: const Size(180, 44)),
-              onPressed:
-                  code == null ? null : () => _copy('Pairing code', code),
+              onPressed: code == null
+                  ? null
+                  : () => _copy('Pairing code', code),
               icon: const Icon(Icons.copy_rounded),
               label: const Text('Copy pairing code'),
             ),
@@ -557,10 +556,7 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
                       .map(
                         (LocalAddress a) => DropdownMenuItem<String>(
                           value: a.address,
-                          child: Text(
-                            a.label,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                          child: Text(a.label, overflow: TextOverflow.ellipsis),
                         ),
                       )
                       .toList(),
@@ -732,11 +728,7 @@ class _DesktopSenderScreenState extends State<DesktopSenderScreen> {
 }
 
 class _DetailRow extends StatelessWidget {
-  const _DetailRow({
-    required this.label,
-    required this.value,
-    this.onCopy,
-  });
+  const _DetailRow({required this.label, required this.value, this.onCopy});
 
   final String label;
   final String value;

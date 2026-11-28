@@ -28,7 +28,7 @@ class SendEvent {
   final int totalBytes;
 }
 
-/// A usable IPv4 address of this device and the adapter it belongs to.
+/// A usable IPv4 or non-link-local IPv6 address and its adapter.
 class LocalAddress {
   const LocalAddress({required this.address, required this.interfaceName});
 
@@ -40,11 +40,29 @@ class LocalAddress {
 }
 
 class _RankedAddress {
-  const _RankedAddress(this.address, this.rank, this.order);
+  const _RankedAddress(this.address, this.rank, this.familyRank, this.order);
 
   final LocalAddress address;
   final int rank;
+  final int familyRank;
   final int order;
+}
+
+/// A file that is ready to be served repeatedly over HTTP.
+///
+/// Pathless files from mobile document providers are copied into app-managed
+/// temporary storage before the server starts. This avoids trying to reuse a
+/// one-shot picker stream for a second download or a receiver retry.
+class _PreparedSendFile {
+  const _PreparedSendFile({
+    required this.name,
+    required this.file,
+    required this.size,
+  });
+
+  final String name;
+  final File file;
+  final int size;
 }
 
 /// Local HTTP server that offers the selected files to one receiver.
@@ -55,9 +73,8 @@ class _RankedAddress {
 ///   GET /files     -> {"files":[{"id","name","size"}, ...]}
 ///   GET /download  -> raw bytes of file `id`
 class LocalSenderService {
-  LocalSenderService({
-    required List<PlatformFile> files,
-  }) : _selectedFiles = List<PlatformFile>.unmodifiable(files);
+  LocalSenderService({required List<PlatformFile> files})
+    : _selectedFiles = List<PlatformFile>.unmodifiable(files);
 
   static const Duration _progressInterval = Duration(milliseconds: 100);
 
@@ -89,8 +106,12 @@ class LocalSenderService {
   ];
 
   final List<PlatformFile> _selectedFiles;
+  List<_PreparedSendFile>? _preparedFiles;
+  Directory? _stagingDirectory;
+  bool _filePreparationFailed = false;
 
   HttpServer? _server;
+  bool _supportsIpv6Connections = false;
   String? _token;
   String? _localAddress;
   List<LocalAddress> _candidates = const <LocalAddress>[];
@@ -107,7 +128,7 @@ class LocalSenderService {
   bool get isRunning => _server != null;
   bool get isPaired => _isPaired;
 
-  /// Every usable IPv4 address found on this device, best guess first.
+  /// Every usable IPv4 or non-link-local IPv6 address, best guess first.
   List<LocalAddress> get candidateAddresses =>
       List<LocalAddress>.unmodifiable(_candidates);
 
@@ -138,13 +159,6 @@ class LocalSenderService {
       return;
     }
 
-    final Random random = Random.secure();
-    final List<int> tokenBytes = List<int>.generate(
-      32,
-      (_) => random.nextInt(256),
-    );
-
-    _token = base64UrlEncode(tokenBytes).replaceAll('=', '');
     _isPaired = false;
     _localAddress = null;
     _candidates = const <LocalAddress>[];
@@ -152,7 +166,32 @@ class LocalSenderService {
     HttpServer? server;
 
     try {
-      server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      // Prepare pathless iOS/Android document-provider files before exposing
+      // the list. The prepared copies remain available for retries and for a
+      // later restart of this sender screen.
+      await _prepareSelectedFiles();
+
+      final Random random = Random.secure();
+      final List<int> tokenBytes = List<int>.generate(
+        32,
+        (_) => random.nextInt(256),
+      );
+      _token = base64UrlEncode(tokenBytes).replaceAll('=', '');
+
+      // Bind an IPv6 wildcard socket in dual-stack mode. Dart accepts both
+      // IPv6 and IPv4 connections on this socket when v6Only is false. Fall
+      // back to IPv4 for systems where an IPv6 listener cannot be created.
+      try {
+        server = await HttpServer.bind(
+          InternetAddress.anyIPv6,
+          0,
+          v6Only: false,
+        );
+        _supportsIpv6Connections = true;
+      } catch (_) {
+        _supportsIpv6Connections = false;
+        server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      }
       _server = server;
 
       await _refreshCandidates();
@@ -163,11 +202,124 @@ class LocalSenderService {
       );
     } catch (_) {
       _server = null;
+      _supportsIpv6Connections = false;
       _token = null;
       _localAddress = null;
       _candidates = const <LocalAddress>[];
       await server?.close(force: true);
       rethrow;
+    }
+  }
+
+  /// Converts every selected PlatformFile into a repeatable local file source.
+  ///
+  /// Most files already have a readable path and are used directly. Some
+  /// mobile document providers expose only [PlatformFile.readStream] (or
+  /// bytes), so those files are staged to a private temporary directory.
+  Future<void> _prepareSelectedFiles() async {
+    if (_preparedFiles != null) return;
+
+    if (_filePreparationFailed) {
+      throw StateError(
+        'A previous file preparation attempt failed. Return to the home '
+        'screen and select the files again before trying to share them.',
+      );
+    }
+
+    Directory? stagingDirectory;
+    final List<_PreparedSendFile> prepared = <_PreparedSendFile>[];
+
+    try {
+      for (int index = 0; index < _selectedFiles.length; index++) {
+        final PlatformFile source = _selectedFiles[index];
+        final String? sourcePath = source.path;
+
+        if (sourcePath != null && sourcePath.isNotEmpty) {
+          final File pathFile = File(sourcePath);
+          try {
+            if (await pathFile.exists()) {
+              final int length = await pathFile.length();
+              prepared.add(
+                _PreparedSendFile(
+                  name: source.name,
+                  file: pathFile,
+                  size: length,
+                ),
+              );
+              continue;
+            }
+          } on FileSystemException {
+            // Some provider-backed paths may no longer be directly readable.
+            // Fall through to the picker stream/bytes when one was supplied.
+          }
+        }
+
+        final Stream<List<int>>? readStream = source.readStream;
+        final List<int>? bytes = source.bytes;
+        if (readStream == null && bytes == null) {
+          throw StateError(
+            'ShareCare cannot read "${source.name}". The picker did not '
+            'provide an accessible path or file stream. Return to the home '
+            'screen and select this file again.',
+          );
+        }
+
+        stagingDirectory ??= await Directory.systemTemp.createTemp(
+          'sharecare_send_',
+        );
+
+        final String stagedName = '${index}_${_safeFileName(source.name)}';
+        final File stagedFile = File(
+          '${stagingDirectory.path}${Platform.pathSeparator}$stagedName',
+        );
+        final IOSink sink = stagedFile.openWrite(mode: FileMode.write);
+
+        try {
+          if (readStream != null) {
+            await sink.addStream(readStream);
+          } else {
+            sink.add(bytes!);
+          }
+          await sink.flush();
+          await sink.close();
+        } catch (_) {
+          try {
+            await sink.close();
+          } catch (_) {
+            // Preserve the original stream/write error.
+          }
+          try {
+            if (await stagedFile.exists()) {
+              await stagedFile.delete();
+            }
+          } catch (_) {
+            // Temporary directory cleanup below is best-effort.
+          }
+          rethrow;
+        }
+
+        final int stagedLength = await stagedFile.length();
+        prepared.add(
+          _PreparedSendFile(
+            name: source.name,
+            file: stagedFile,
+            size: stagedLength,
+          ),
+        );
+      }
+
+      _stagingDirectory = stagingDirectory;
+      _preparedFiles = List<_PreparedSendFile>.unmodifiable(prepared);
+    } catch (error) {
+      _filePreparationFailed = true;
+      try {
+        if (stagingDirectory != null && await stagingDirectory.exists()) {
+          await stagingDirectory.delete(recursive: true);
+        }
+      } catch (_) {
+        // Do not hide the file preparation error with a cleanup error.
+      }
+      throw StateError('Could not prepare files for sharing: $error');
     }
   }
 
@@ -183,8 +335,9 @@ class LocalSenderService {
   bool selectAddress(String address) {
     if (!isRunning) return false;
 
-    final bool known =
-        _candidates.any((LocalAddress item) => item.address == address);
+    final bool known = _candidates.any(
+      (LocalAddress item) => item.address == address,
+    );
     if (!known) return false;
 
     _localAddress = address;
@@ -200,7 +353,8 @@ class LocalSenderService {
     _candidates = found;
 
     final String? current = _localAddress;
-    final bool stillThere = current != null &&
+    final bool stillThere =
+        current != null &&
         found.any((LocalAddress item) => item.address == current);
 
     if (!stillThere) {
@@ -212,9 +366,13 @@ class LocalSenderService {
     final List<NetworkInterface> interfaces;
 
     try {
+      // The default includeLinkLocal:false is intentional. A link-local IPv6
+      // address needs an interface-specific zone identifier, and the sender's
+      // interface name cannot safely be copied to a different receiver.
       interfaces = await NetworkInterface.list(
         includeLoopback: false,
-        type: InternetAddressType.IPv4,
+        includeLinkLocal: false,
+        type: InternetAddressType.any,
       );
     } catch (_) {
       return const <LocalAddress>[];
@@ -225,7 +383,10 @@ class LocalSenderService {
 
     for (final NetworkInterface networkInterface in interfaces) {
       for (final InternetAddress address in networkInterface.addresses) {
-        if (address.type != InternetAddressType.IPv4 ||
+        if ((address.type != InternetAddressType.IPv4 &&
+                address.type != InternetAddressType.IPv6) ||
+            (address.type == InternetAddressType.IPv6 &&
+                !_supportsIpv6Connections) ||
             address.isLoopback ||
             address.isLinkLocal ||
             !seen.add(address.address)) {
@@ -238,7 +399,8 @@ class LocalSenderService {
               address: address.address,
               interfaceName: networkInterface.name,
             ),
-            _rank(address.address, networkInterface.name),
+            _rank(address, networkInterface.name),
+            address.type == InternetAddressType.IPv4 ? 0 : 1,
             ranked.length,
           ),
         );
@@ -247,7 +409,12 @@ class LocalSenderService {
 
     ranked.sort((_RankedAddress a, _RankedAddress b) {
       final int byRank = a.rank.compareTo(b.rank);
-      return byRank != 0 ? byRank : a.order.compareTo(b.order);
+      if (byRank != 0) return byRank;
+
+      // Prefer IPv4 when two addresses have the same route quality, keeping
+      // the existing QR/manual pairing experience familiar where possible.
+      final int byFamily = a.familyRank.compareTo(b.familyRank);
+      return byFamily != 0 ? byFamily : a.order.compareTo(b.order);
     });
 
     return ranked
@@ -255,8 +422,8 @@ class LocalSenderService {
         .toList(growable: false);
   }
 
-  /// 0 = private range on a normal adapter (best), 3 = worst.
-  int _rank(String address, String interfaceName) {
+  /// 0 = private/ULA range on a normal adapter (best), 3 = worst.
+  int _rank(InternetAddress address, String interfaceName) {
     final bool privateRange = _isPrivateRange(address);
     final bool virtual = _looksVirtual(interfaceName);
 
@@ -266,18 +433,28 @@ class LocalSenderService {
     return 3;
   }
 
-  static bool _isPrivateRange(String address) {
-    if (address.startsWith('192.168.') || address.startsWith('10.')) {
-      return true;
+  static bool _isPrivateRange(InternetAddress address) {
+    if (address.type == InternetAddressType.IPv4) {
+      final String value = address.address;
+      if (value.startsWith('192.168.') || value.startsWith('10.')) {
+        return true;
+      }
+
+      final List<String> parts = value.split('.');
+      if (parts.length != 4) return false;
+
+      final int? first = int.tryParse(parts[0]);
+      final int? second = int.tryParse(parts[1]);
+      return first == 172 && second != null && second >= 16 && second <= 31;
     }
 
-    final List<String> parts = address.split('.');
-    if (parts.length != 4) return false;
+    if (address.type == InternetAddressType.IPv6) {
+      final List<int> bytes = address.rawAddress;
+      // Unique-local IPv6 addresses occupy fc00::/7.
+      return bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc;
+    }
 
-    final int? first = int.tryParse(parts[0]);
-    final int? second = int.tryParse(parts[1]);
-
-    return first == 172 && second != null && second >= 16 && second <= 31;
+    return false;
   }
 
   static bool _looksVirtual(String interfaceName) {
@@ -324,11 +501,9 @@ class LocalSenderService {
 
   Future<void> _route(HttpRequest request) async {
     if (!_tokenMatches(request.uri.queryParameters['token'])) {
-      await _writeJson(
-        request,
-        HttpStatus.unauthorized,
-        <String, Object>{'error': 'Invalid session token'},
-      );
+      await _writeJson(request, HttpStatus.unauthorized, <String, Object>{
+        'error': 'Invalid session token',
+      });
       return;
     }
 
@@ -336,11 +511,10 @@ class LocalSenderService {
     final String path = request.uri.path;
 
     if (isGet && path == '/health') {
-      await _writeJson(
-        request,
-        HttpStatus.ok,
-        <String, Object>{'app': 'ShareCare', 'status': 'ready'},
-      );
+      await _writeJson(request, HttpStatus.ok, <String, Object>{
+        'app': 'ShareCare',
+        'status': 'ready',
+      });
       return;
     }
 
@@ -354,32 +528,28 @@ class LocalSenderService {
         _pairingController.add(remoteAddress);
       }
 
-      await _writeJson(
-        request,
-        HttpStatus.ok,
-        <String, Object>{
-          'app': 'ShareCare',
-          'status': 'paired',
-          'message': 'Device reached the sender successfully',
-        },
-      );
+      await _writeJson(request, HttpStatus.ok, <String, Object>{
+        'app': 'ShareCare',
+        'status': 'paired',
+        'message': 'Device reached the sender successfully',
+      });
       return;
     }
 
     if (isGet && path == '/files') {
       if (!_isPaired) {
-        await _writeJson(
-          request,
-          HttpStatus.forbidden,
-          <String, Object>{'error': 'Pair this device first'},
-        );
+        await _writeJson(request, HttpStatus.forbidden, <String, Object>{
+          'error': 'Pair this device first',
+        });
         return;
       }
 
       final List<Map<String, Object>> files = <Map<String, Object>>[];
+      final List<_PreparedSendFile> preparedFiles =
+          _preparedFiles ?? const <_PreparedSendFile>[];
 
-      for (int index = 0; index < _selectedFiles.length; index++) {
-        final PlatformFile file = _selectedFiles[index];
+      for (int index = 0; index < preparedFiles.length; index++) {
+        final _PreparedSendFile file = preparedFiles[index];
 
         files.add(<String, Object>{
           'id': '$index',
@@ -388,34 +558,27 @@ class LocalSenderService {
         });
       }
 
-      await _writeJson(
-        request,
-        HttpStatus.ok,
-        <String, Object>{'files': files},
-      );
+      await _writeJson(request, HttpStatus.ok, <String, Object>{
+        'files': files,
+      });
       return;
     }
 
     if (isGet && path == '/download') {
       if (!_isPaired) {
-        await _writeJson(
-          request,
-          HttpStatus.forbidden,
-          <String, Object>{'error': 'Pair this device first'},
-        );
+        await _writeJson(request, HttpStatus.forbidden, <String, Object>{
+          'error': 'Pair this device first',
+        });
         return;
       }
 
-      final int? fileId = int.tryParse(
-        request.uri.queryParameters['id'] ?? '',
-      );
+      final int? fileId = int.tryParse(request.uri.queryParameters['id'] ?? '');
 
-      if (fileId == null || fileId < 0 || fileId >= _selectedFiles.length) {
-        await _writeJson(
-          request,
-          HttpStatus.notFound,
-          <String, Object>{'error': 'File not found'},
-        );
+      final int preparedFileCount = _preparedFiles?.length ?? 0;
+      if (fileId == null || fileId < 0 || fileId >= preparedFileCount) {
+        await _writeJson(request, HttpStatus.notFound, <String, Object>{
+          'error': 'File not found',
+        });
         return;
       }
 
@@ -423,34 +586,28 @@ class LocalSenderService {
       return;
     }
 
-    await _writeJson(
-      request,
-      HttpStatus.notFound,
-      <String, Object>{'error': 'Not found'},
-    );
+    await _writeJson(request, HttpStatus.notFound, <String, Object>{
+      'error': 'Not found',
+    });
   }
 
   Future<void> _sendFile(HttpRequest request, int fileId) async {
-    final PlatformFile selectedFile = _selectedFiles[fileId];
-    final String? filePath = selectedFile.path;
-
-    if (filePath == null || filePath.isEmpty) {
-      await _writeJson(
-        request,
-        HttpStatus.badRequest,
-        <String, Object>{'error': 'The selected file has no readable path'},
-      );
+    final List<_PreparedSendFile> preparedFiles =
+        _preparedFiles ?? const <_PreparedSendFile>[];
+    if (fileId < 0 || fileId >= preparedFiles.length) {
+      await _writeJson(request, HttpStatus.notFound, <String, Object>{
+        'error': 'File not found',
+      });
       return;
     }
 
-    final File file = File(filePath);
+    final _PreparedSendFile selectedFile = preparedFiles[fileId];
+    final File file = selectedFile.file;
 
     if (!await file.exists()) {
-      await _writeJson(
-        request,
-        HttpStatus.notFound,
-        <String, Object>{'error': 'The selected file no longer exists'},
-      );
+      await _writeJson(request, HttpStatus.notFound, <String, Object>{
+        'error': 'The selected file is no longer available',
+      });
       return;
     }
 
@@ -517,10 +674,7 @@ class LocalSenderService {
   }
 
   String _safeFileName(String name) {
-    return name.replaceAll(
-      RegExp(r'[^a-zA-Z0-9._ -]'),
-      '_',
-    );
+    return name.replaceAll(RegExp(r'[^a-zA-Z0-9._ -]'), '_');
   }
 
   Future<void> _writeJson(
@@ -530,10 +684,7 @@ class LocalSenderService {
   ) async {
     request.response.statusCode = statusCode;
     request.response.headers.contentType = ContentType.json;
-    request.response.headers.set(
-      HttpHeaders.cacheControlHeader,
-      'no-store',
-    );
+    request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
     request.response.write(jsonEncode(data));
     await request.response.close();
   }
@@ -560,8 +711,9 @@ class LocalSenderService {
       );
 
       final HttpClientRequest request = await client.getUrl(uri);
-      final HttpClientResponse response =
-          await request.close().timeout(const Duration(seconds: 5));
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
       final String body = await response
           .transform(utf8.decoder)
           .join()
@@ -587,6 +739,7 @@ class LocalSenderService {
     final HttpServer? server = _server;
 
     _server = null;
+    _supportsIpv6Connections = false;
     _token = null;
     _localAddress = null;
     _candidates = const <LocalAddress>[];
@@ -599,6 +752,21 @@ class LocalSenderService {
 
   Future<void> dispose() async {
     await stop();
+
+    final Directory? stagingDirectory = _stagingDirectory;
+    _stagingDirectory = null;
+    _preparedFiles = null;
+
+    if (stagingDirectory != null) {
+      try {
+        if (await stagingDirectory.exists()) {
+          await stagingDirectory.delete(recursive: true);
+        }
+      } catch (_) {
+        // The operating system can clean up any remaining temporary files.
+      }
+    }
+
     await _pairingController.close();
     await _sendController.close();
   }

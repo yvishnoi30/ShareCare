@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:universal_barcode_scanner/universal_barcode_scanner.dart';
 
 import '../../platform/file_saver.dart';
-import '../../platform/windows_file_saver.dart';
+import '../../platform/file_saver_factory.dart';
 import '../../transfer/receiver_service.dart';
 import '../../transfer/transfer_models.dart';
 import '../../transfer/folder_archive_receiver.dart';
@@ -29,12 +29,11 @@ class DesktopReceiverScreen extends StatefulWidget {
   const DesktopReceiverScreen({super.key});
 
   @override
-  State<DesktopReceiverScreen> createState() =>
-      _DesktopReceiverScreenState();
+  State<DesktopReceiverScreen> createState() => _DesktopReceiverScreenState();
 }
 
 class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
-  final WindowsFileSaver _saver = WindowsFileSaver();
+  final FileSaver _saver = createFileSaver();
 
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _codeController = TextEditingController();
@@ -102,7 +101,8 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
       } on TransferException catch (error) {
         setState(() {
           _errorMessage = error.message;
-          _status = 'The scanned QR code is not a valid ShareCare pairing code.';
+          _status =
+              'The scanned QR code is not a valid ShareCare pairing code.';
         });
         return;
       }
@@ -328,11 +328,15 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
     if (path == null) return;
 
     try {
-      await Process.start(
-        'explorer.exe',
-        <String>[path],
-        mode: ProcessStartMode.detached,
-      );
+      if (Platform.isMacOS) {
+        await Process.start('open', <String>[
+          path,
+        ], mode: ProcessStartMode.detached);
+      } else if (Platform.isWindows) {
+        await Process.start('explorer.exe', <String>[
+          path,
+        ], mode: ProcessStartMode.detached);
+      }
     } catch (error) {
       if (!mounted) return;
 
@@ -376,9 +380,11 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
     if (service == null || _isDownloading) return;
 
     final List<ReceivedFile> queue = _files
-        .where((ReceivedFile f) =>
-            _selectedIds.contains(f.id) &&
-            _items[f.id]?.phase != _ItemPhase.saved)
+        .where(
+          (ReceivedFile f) =>
+              _selectedIds.contains(f.id) &&
+              _items[f.id]?.phase != _ItemPhase.saved,
+        )
         .toList();
 
     if (queue.isEmpty) return;
@@ -419,7 +425,8 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
       setState(() {
         _progress = 0;
         _items[file.id] = const _ItemStatus(_ItemPhase.downloading);
-        _status = 'Downloading ${file.name} '
+        _status =
+            'Downloading ${file.name} '
             '(${index + 1} of ${queue.length})...';
       });
 
@@ -449,7 +456,8 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
               );
             }
 
-            String archivePath = result.location ??
+            String archivePath =
+                result.location ??
                 '$destinationPath${Platform.pathSeparator}$savedName';
 
             if (!await File(archivePath).exists()) {
@@ -459,12 +467,14 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
 
             try {
               final String extractedPath =
-                  await FolderArchiveReceiver.extractOnWindows(
-                zipPath: archivePath,
-                destinationDirectory: destinationPath,
-                suggestedFolderName:
-                    FolderArchiveReceiver.folderNameFromArchiveName(file.name),
-              );
+                  await FolderArchiveReceiver.extractOnDesktop(
+                    zipPath: archivePath,
+                    destinationDirectory: destinationPath,
+                    suggestedFolderName:
+                        FolderArchiveReceiver.folderNameFromArchiveName(
+                          file.name,
+                        ),
+                  );
 
               // The ZIP is temporary transport data. Keep it if extraction
               // fails, but remove it after the folder is restored successfully.
@@ -488,7 +498,8 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
               });
             } catch (error) {
               failed++;
-              lastError = 'Folder archive downloaded, but extraction failed. '
+              lastError =
+                  'Folder archive downloaded, but extraction failed. '
                   'The ZIP was kept at "$archivePath". Details: $error';
               if (!mounted || session != _sessionId) return;
               setState(() {
@@ -502,8 +513,10 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
           } else {
             saved++;
             setState(() {
-              _items[file.id] =
-                  _ItemStatus(_ItemPhase.saved, message: result.savedName);
+              _items[file.id] = _ItemStatus(
+                _ItemPhase.saved,
+                message: result.savedName,
+              );
               _selectedIds.remove(file.id);
             });
           }
@@ -552,10 +565,12 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
             : 'Download cancelled. ${fileCountLabel(saved)} saved.';
       } else if (failed > 0) {
         _errorMessage = lastError;
-        _status = '$saved saved, $failed could not be received. '
+        _status =
+            '$saved saved, $failed could not be received. '
             'See the list for details.';
       } else {
-        _status = 'Saved ${fileCountLabel(saved)} to '
+        _status =
+            'Saved ${fileCountLabel(saved)} to '
             '${_saver.destinationPath ?? 'the chosen folder'}.';
       }
     });
@@ -572,10 +587,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Receive files'),
-        actions: const <Widget>[
-          ThemeToggleButton(),
-          SizedBox(width: 8),
-        ],
+        actions: const <Widget>[ThemeToggleButton(), SizedBox(width: 8)],
       ),
       body: SafeArea(
         top: false,
@@ -651,8 +663,8 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
                 icon: Icons.help_outline_rounded,
                 title: 'Where do I find the pairing code?',
                 description:
-                    'On the sending device, start sharing. On Windows, '
-                    'choose Copy pairing code. On Android, open Connection '
+                    'On the sending device, start sharing. On a desktop sender, choose '
+                    'Copy pairing code. On a phone or tablet, open Connection '
                     'details and choose Copy pairing code. Send the code to '
                     'this computer in a message or email, then paste it '
                     'here.',
@@ -765,7 +777,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
                   validator: PairingInfo.validateHost,
                   decoration: const InputDecoration(
                     labelText: 'Sender address',
-                    hintText: '192.168.1.20',
+                    hintText: '192.168.1.20 or fd00::1',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -924,8 +936,9 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(150, 44),
                 ),
-                onPressed:
-                    _isDownloading || _isRefreshing ? null : _refreshFiles,
+                onPressed: _isDownloading || _isRefreshing
+                    ? null
+                    : _refreshFiles,
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Refresh list'),
               ),
@@ -957,8 +970,9 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: SelectableText(
-                  path ?? 'No folder chosen yet. You will be asked when you '
-                      'start a download.',
+                  path ??
+                      'No folder chosen yet. You will be asked when you '
+                          'start a download.',
                 ),
               ),
             ],
@@ -969,9 +983,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
             runSpacing: AppSpacing.sm,
             children: <Widget>[
               FilledButton.tonalIcon(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(170, 44),
-                ),
+                style: FilledButton.styleFrom(minimumSize: const Size(170, 44)),
                 onPressed: _isDownloading ? null : _chooseFolder,
                 icon: const Icon(Icons.folder_open_outlined),
                 label: Text(path == null ? 'Choose folder' : 'Change folder'),
@@ -1005,7 +1017,8 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
     final List<ReceivedFile> selectable = _files
         .where((ReceivedFile f) => _items[f.id]?.phase != _ItemPhase.saved)
         .toList();
-    final bool allSelected = selectable.isNotEmpty &&
+    final bool allSelected =
+        selectable.isNotEmpty &&
         selectable.every((ReceivedFile f) => _selectedIds.contains(f.id));
 
     int selectedBytes = 0;
@@ -1047,7 +1060,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
                     selectedCount == 0
                         ? 'Nothing selected'
                         : '${fileCountLabel(selectedCount)} selected, '
-                            '${formatBytes(selectedBytes)}',
+                              '${formatBytes(selectedBytes)}',
                     style: context.text.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -1056,9 +1069,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
               ],
             ),
             const SizedBox(height: AppSpacing.sm),
-            ..._files.map(
-              (ReceivedFile file) => _buildFileRow(context, file),
-            ),
+            ..._files.map((ReceivedFile file) => _buildFileRow(context, file)),
             const SizedBox(height: AppSpacing.md),
             Wrap(
               spacing: AppSpacing.md,

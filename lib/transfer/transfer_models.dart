@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,8 +14,7 @@ class TransferException implements Exception {
 
 /// Thrown when the user cancels a running download.
 class TransferCancelledException extends TransferException {
-  const TransferCancelledException()
-      : super('The transfer was cancelled.');
+  const TransferCancelledException() : super('The transfer was cancelled.');
 }
 
 /// One entry of the sender's /files list.
@@ -40,9 +38,9 @@ class ReceivedFile {
   }
 }
 
-/// Connection information shared between Android and Windows.
+/// Connection information shared between all ShareCare platforms.
 ///
-/// Keep this format compatible with the existing Android QR scanner.
+/// Keep this format and protocol version compatible with existing clients.
 class PairingInfo {
   const PairingInfo({
     required this.host,
@@ -92,20 +90,14 @@ class PairingInfo {
     final int port = decoded['port'] as int;
     final String token = decoded['token'] as String;
 
-    if (host.isEmpty ||
+    if (validateHost(host) != null ||
         port < 1 ||
         port > 65535 ||
         token.isEmpty) {
-      throw const TransferException(
-        'Invalid connection details.',
-      );
+      throw const TransferException('Invalid connection details.');
     }
 
-    return PairingInfo(
-      host: host,
-      port: port,
-      token: token,
-    );
+    return PairingInfo(host: _normalizeHost(host), port: port, token: token);
   }
 
   factory PairingInfo.fromFields({
@@ -114,33 +106,48 @@ class PairingInfo {
     required String token,
   }) {
     final String? error =
-        validateHost(host) ??
-        validatePort(port) ??
-        validateToken(token);
+        validateHost(host) ?? validatePort(port) ?? validateToken(token);
 
     if (error != null) {
       throw TransferException(error);
     }
 
     return PairingInfo(
-      host: host.trim(),
+      host: _normalizeHost(host),
       port: int.parse(port.trim()),
       token: token.trim(),
     );
+  }
+
+  static String _normalizeHost(String value) {
+    final String text = value.trim();
+
+    // Allow a manually entered bracketed IPv6 literal, but store the bare IP.
+    if (text.startsWith('[') && text.endsWith(']')) {
+      return text.substring(1, text.length - 1);
+    }
+
+    return text;
   }
 
   static String? validateHost(String? value) {
     final String text = (value ?? '').trim();
 
     if (text.isEmpty) {
-      return 'Enter the sender address, for example 192.168.1.20.';
+      return 'Enter the sender address, for example 192.168.1.20 or fd00::1.';
     }
 
-    final InternetAddress? parsed = InternetAddress.tryParse(text);
+    final String candidate = _normalizeHost(text);
+    final InternetAddress? parsed = InternetAddress.tryParse(candidate);
 
-    if (parsed == null ||
-        parsed.type != InternetAddressType.IPv4) {
-      return 'Enter a valid IPv4 address, for example 192.168.1.20.';
+    // Link-local IPv6 scope identifiers are intentionally not accepted here:
+    // an interface zone on the sender is not portable to another device.
+    if (candidate.contains('%') ||
+        parsed == null ||
+        (parsed.type != InternetAddressType.IPv4 &&
+            parsed.type != InternetAddressType.IPv6)) {
+      return 'Enter a valid IPv4 or IPv6 address, for example '
+          '192.168.1.20 or fd00::1.';
     }
 
     return null;

@@ -5,10 +5,10 @@ packages:
     dependency: "direct main"
     description:
       name: archive
-      sha256: "0d58d1fa1fddf6588251ccf2819f3fb3b6d0452c1b2813ac7413a05592bfbefe"
+      sha256: "2fda90592c0afd219c5e285618a98da835cd10df38372666093d25dfe457a2d0"
       url: "https://pub.dev"
     source: hosted
-    version: "4.5.2"
+    version: "4.7.1"
   args:
     dependency: transitive
     description:
@@ -77,10 +77,10 @@ packages:
     dependency: transitive
     description:
       name: crypto
-      sha256: c8ea0233063ba03258fbcf2ca4d6dadfefe14f02fab57702265467a19f27fadf
+      sha256: e3626ae6270383c9e3a549f34c9e4cd26c09ae6a9adaab2bf4737a00340efdc4
       url: "https://pub.dev"
     source: hosted
-    version: "3.0.7"
+    version: "3.0.8"
   cupertino_icons:
     dependency: "direct main"
     description:
@@ -138,10 +138,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_file_dialog
-      sha256: "5d270d69b6a5fdf45bdb88ebcf590e073dd89dfb45526ac83a64524ba57303b5"
+      sha256: "3765fca2a6babe983730a3105e9d652d852fe463c44bb7713344f11bec40d393"
       url: "https://pub.dev"
     source: hosted
-    version: "3.3.3"
+    version: "3.3.6"
   flutter_lints:
     dependency: "direct dev"
     description:
@@ -180,18 +180,18 @@ packages:
     dependency: transitive
     description:
       name: jni
-      sha256: "6b9ca0602fef0230e83149afbe3f9f8227e94f2bbe84a1da4f14d699742f402d"
+      sha256: "19764f78f6b9e0d40f6395b04649d1046eb57f5ccf05afce50cc63e5a82777b0"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.0"
+    version: "1.2.1"
   jni_flutter:
     dependency: transitive
     description:
       name: jni_flutter
-      sha256: "0dd33d67797560f66e961a6053882d4df54bd345bf063b8fe7ea133f7ad8b191"
+      sha256: "586594ad345b403bda8a794b0b8a9e34298238b86c2a7d7f15160b092fe9ef3d"
       url: "https://pub.dev"
     source: hosted
-    version: "1.0.4+1"
+    version: "1.1.0"
   jni_util:
     dependency: transitive
     description:
@@ -268,10 +268,10 @@ packages:
     dependency: "direct main"
     description:
       name: mobile_scanner
-      sha256: "5a51ea79f0cf8293f616a5d08baae185b59b5e6bb24df01f2a63037ade0bade0"
+      sha256: "175c62fc813c2bd762757359a2088f8cbdb72020cf85d4cd27fc4d3fe59be058"
       url: "https://pub.dev"
     source: hosted
-    version: "7.4.2"
+    version: "7.5.0"
   objective_c:
     dependency: transitive
     description:
@@ -372,10 +372,10 @@ packages:
     dependency: transitive
     description:
       name: posix
-      sha256: "6312deb534ce3812a1b454143740ffe721a17dc3a33bfc978f3a6d7bc5833edf"
+      sha256: "613646d076944f3acc125830af935b48d4b8a57a388691547bbfd25b434f4d63"
       url: "https://pub.dev"
     source: hosted
-    version: "6.5.3"
+    version: "6.5.4"
   pub_semver:
     dependency: transitive
     description:
@@ -388,10 +388,10 @@ packages:
     dependency: transitive
     description:
       name: qr
-      sha256: "5a1d2586170e172b8a8c8470bbbffd5eb0cd38a66c0d77155ea138d3af3a4445"
+      sha256: "2c0189dca64a3ab08dda7acd7911c89af2374f08eb4eaded3e8ef4609f3b9c8b"
       url: "https://pub.dev"
     source: hosted
-    version: "3.0.2"
+    version: "3.0.3"
   qr_flutter:
     dependency: "direct main"
     description:
@@ -428,10 +428,10 @@ packages:
     dependency: transitive
     description:
       name: shared_preferences_android
-      sha256: "593034a16e82953ca31145db6c85174286262715f9c5e6a9d8c65ffd9fcdce09"
+      sha256: "137dedccacb394b8f470d6c9b435ffc3d33faaa6ce2949c4f54a61007d64396d"
       url: "https://pub.dev"
     source: hosted
-    version: "2.5.3"
+    version: "2.5.5"
   shared_preferences_foundation:
     dependency: transitive
     description:
@@ -525,22 +525,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.7.12"
-  typed_data:
-    dependency: transitive
-    description:
-      name: typed_data
-      sha256: f9049c039ebfeb4cf7a7104a675823cd72dba8297f264b6637062516699fa006
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.4.0"
   universal_barcode_scanner:
     dependency: "direct main"
     description:
       name: universal_barcode_scanner
-      sha256: "0decaac9164176bbfb3288df0db6d7411ca06841cf1bd658e07140b86241bf08"
+      sha256: bf6c39882f0c2c81ba8f89a32b472d86897609dac0a9606766ea95a2f9da27ef
       url: "https://pub.dev"
     source: hosted
-    version: "2.3.0"
+    version: "2.4.0"
   vector_math:
     dependency: transitive
     description:
@@ -569,66 +561,66 @@ packages:
     dependency: transitive
     description:
       name: webview_all
-      sha256: d6190ae475c7fdb4d1b1c0afda64d788172b2fbc367dfb72b9be2c704629984d
+      sha256: "5eb04369f95fa0d3f95e62b3ec36d6cfe36dda7fe6f6f60efcf26d8583ddbca0"
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_all_android:
     dependency: transitive
     description:
       name: webview_all_android
-      sha256: "34243b07dfed6c6e28ebdba9cd9353f4653ae393e23745aff6001115600a2e30"
+      sha256: "3295c5d53907224c3046e882aa165e987c5c67834b36e93bcacedfaa61ba696f"
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_all_linux:
     dependency: transitive
     description:
       name: webview_all_linux
-      sha256: e85f0b52d34ff0439acdf1f07602b44f58987046d4241aeb217059a68176d95a
+      sha256: "6bcf41a3c520b83fd37887a40a2740fbc50b250e5ae8f1f237fa0c5217a98b8b"
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_all_ohos:
     dependency: transitive
     description:
       name: webview_all_ohos
-      sha256: e86b77b6725264fc17cad1a13d34167bc0d3e19ce36280262b69e2f6db21ac40
+      sha256: "3df6843397ec0ddf1d2dd348ec41f13ec90163db5af15e4620d476f2533b741a"
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_all_web:
     dependency: transitive
     description:
       name: webview_all_web
-      sha256: cd274c08500246d02704c2658c832543aebe80b51dfbf801f5d085378f96097c
+      sha256: d3ec4fdebab52567c83642b2baa6ffcb274a31edfcd4646dd2506ef0291de66b
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_all_windows:
     dependency: transitive
     description:
       name: webview_all_windows
-      sha256: cd1d7723d6028515427a072bed119513e7fe1b3f69b70339cf04c11b4add15b9
+      sha256: c3cee8124c23f6b4135e1b75b4f99cf6021cecf1fc08c2efbe3642d2e0700f05
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_all_wkwebview:
     dependency: transitive
     description:
       name: webview_all_wkwebview
-      sha256: "56c7f30cee7f782f392fd05d1d1c856e0a70577075da257a454f695489c428a3"
+      sha256: "1849d36590dc0388df3370efe89745165299ce3316f1446628526bb9bcd417d5"
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   webview_platform_interface:
     dependency: transitive
     description:
       name: webview_platform_interface
-      sha256: aa452be6b70044d95597b7e92830fbac7c18c301e3c5eae391496415d0256fd9
+      sha256: "843021a37a44f17490c300472acd6c393196cb6c2a677b50dbb4225b8dc904ef"
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.7"
+    version: "1.5.2"
   win32:
     dependency: transitive
     description:
@@ -663,4 +655,4 @@ packages:
     version: "3.1.4"
 sdks:
   dart: ">=3.13.7 <4.0.0"
-  flutter: ">=3.44.0"
+  flutter: ">=3.47.0"

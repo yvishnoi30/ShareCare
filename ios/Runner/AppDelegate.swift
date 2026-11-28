@@ -1,4 +1,4 @@
-
+import Darwin
 import Flutter
 import UIKit
 import UniformTypeIdentifiers
@@ -42,7 +42,6 @@ import UniformTypeIdentifiers
         folderPickerChannel = channel
 
         channel.setMethodCallHandler { [weak self] call, result in
-
             guard call.method == "pickAndZipFolder" else {
                 result(FlutterMethodNotImplemented)
                 return
@@ -70,7 +69,6 @@ import UniformTypeIdentifiers
     private func presentFolderPicker(
         result: @escaping FlutterResult
     ) {
-
         guard pendingFolderPickerResult == nil else {
             result(
                 FlutterError(
@@ -131,7 +129,6 @@ import UniformTypeIdentifiers
 
     @available(iOS 13.0, *)
     private func topViewController() -> UIViewController? {
-
         let scene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first {
@@ -148,7 +145,6 @@ import UniformTypeIdentifiers
     private func topMost(
         from controller: UIViewController?
     ) -> UIViewController? {
-
         guard let controller = controller else {
             return nil
         }
@@ -174,7 +170,6 @@ import UniformTypeIdentifiers
         _ controller: UIDocumentPickerViewController,
         didPickDocumentsAt urls: [URL]
     ) {
-
         guard let sourceURL = urls.first else {
             finishFolderPicker(
                 with: FlutterError(
@@ -194,9 +189,7 @@ import UniformTypeIdentifiers
             from: sourceURL,
             folderName: folderName
         ) { [weak self] outcome in
-
             DispatchQueue.main.async {
-
                 guard let self = self else {
                     if case .success(let zipURL) = outcome {
                         try? FileManager.default.removeItem(at: zipURL)
@@ -205,9 +198,7 @@ import UniformTypeIdentifiers
                 }
 
                 switch outcome {
-
                 case .success(let zipURL):
-
                     self.finishFolderPicker(
                         with: [
                             "path": zipURL.path,
@@ -216,7 +207,6 @@ import UniformTypeIdentifiers
                     )
 
                 case .failure(let error):
-
                     self.finishFolderPicker(
                         with: FlutterError(
                             code: "folder_copy_failed",
@@ -235,18 +225,17 @@ import UniformTypeIdentifiers
         finishFolderPicker(with: nil)
     }
 
-    // MARK: - Security Scoped Folder Access
+    // MARK: - Security-Scoped Folder Access
 
     private func copyDirectoryAsZipSnapshot(
         from sourceURL: URL,
         folderName: String,
         completion: @escaping (Result<URL, Error>) -> Void
     ) {
-
+        // Keep all provider I/O, snapshot creation, and file operations off
+        // the main thread so the Flutter UI remains responsive.
         DispatchQueue.global(qos: .userInitiated).async {
-
             guard sourceURL.startAccessingSecurityScopedResource() else {
-
                 let error = NSError(
                     domain: "ShareCareFolderPicker",
                     code: 1,
@@ -255,7 +244,6 @@ import UniformTypeIdentifiers
                             "Could not obtain permission to access the selected folder."
                     ]
                 )
-
                 completion(.failure(error))
                 return
             }
@@ -265,36 +253,31 @@ import UniformTypeIdentifiers
             }
 
             let fileManager = FileManager.default
-
             let destinationURL = fileManager.temporaryDirectory
                 .appendingPathComponent(
                     "sharecare_\(UUID().uuidString)_\(folderName).zip"
                 )
 
-            let coordinator = NSFileCoordinator(
-                filePresenter: nil
-            )
-
+            let coordinator = NSFileCoordinator(filePresenter: nil)
             var coordinationError: NSError?
-            var copyError: Error?
+            var snapshotError: Error?
 
             coordinator.coordinate(
                 readingItemAt: sourceURL,
                 options: .forUploading,
                 error: &coordinationError
             ) { coordinatedURL in
-
                 do {
-                    // iOS creates a ZIP snapshot of the selected directory.
-                    // Copy it before the coordinated accessor finishes.
-
-                    try fileManager.copyItem(
-                        at: coordinatedURL,
-                        to: destinationURL
+                    // For a directory, .forUploading gives us a ZIP snapshot.
+                    // The provider removes that temporary URL when this
+                    // accessor exits, so preserve it before returning.
+                    try Self.cloneSnapshotOrCopy(
+                        from: coordinatedURL,
+                        to: destinationURL,
+                        fileManager: fileManager
                     )
-
                 } catch {
-                    copyError = error
+                    snapshotError = error
                 }
             }
 
@@ -304,28 +287,31 @@ import UniformTypeIdentifiers
                 return
             }
 
-            if let error = copyError {
+            if let error = snapshotError {
                 try? fileManager.removeItem(at: destinationURL)
                 completion(.failure(error))
                 return
             }
 
-            guard fileManager.fileExists(
-                atPath: destinationURL.path
-            ) else {
-
-                completion(
-                    .failure(
-                        NSError(
-                            domain: "ShareCareFolderPicker",
-                            code: 2,
-                            userInfo: [
-                                NSLocalizedDescriptionKey:
-                                    "The folder ZIP could not be created."
-                            ]
-                        )
-                    )
+            do {
+                let attributes = try fileManager.attributesOfItem(
+                    atPath: destinationURL.path
                 )
+                let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+
+                guard size > 0 else {
+                    throw NSError(
+                        domain: "ShareCareFolderPicker",
+                        code: 2,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "The folder ZIP snapshot is empty."
+                        ]
+                    )
+                }
+            } catch {
+                try? fileManager.removeItem(at: destinationURL)
+                completion(.failure(error))
                 return
             }
 
@@ -333,10 +319,33 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// APFS can make a copy-on-write clone of the provider's temporary ZIP.
+    /// This avoids reading and writing the entire archive a second time when
+    /// both URLs are on a clone-capable volume. If cloning is unsupported
+    /// (for example, across volumes), fall back to a normal file copy.
+    private static func cloneSnapshotOrCopy(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        fileManager: FileManager
+    ) throws {
+        let cloneResult = sourceURL.path.withCString { sourcePath in
+            destinationURL.path.withCString { destinationPath in
+                Darwin.clonefile(sourcePath, destinationPath, 0)
+            }
+        }
+
+        if cloneResult == 0 {
+            return
+        }
+
+        // A failed clone should not leave a partial destination behind.
+        try? fileManager.removeItem(at: destinationURL)
+        try fileManager.copyItem(at: sourceURL, to: destinationURL)
+    }
+
     // MARK: - Helpers
 
     private static func safeFolderName(_ name: String) -> String {
-
         let invalidCharacters = CharacterSet(
             charactersIn: "<>:\"/\\|?*\u{0000}"
         )
@@ -352,7 +361,6 @@ import UniformTypeIdentifiers
     }
 
     private func finishFolderPicker(with value: Any?) {
-
         let callback = pendingFolderPickerResult
 
         pendingFolderPickerResult = nil

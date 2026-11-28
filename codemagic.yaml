@@ -19,7 +19,8 @@
         script: flutter test
 
       - name: Build iOS Simulator application
-        script: flutter build ios --simulator --debug
+        script: flutter build ios --simulator
 
     artifacts:
       - build/ios/iphonesimulator/Runner.app
+

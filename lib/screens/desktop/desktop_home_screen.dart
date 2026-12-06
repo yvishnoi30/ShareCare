@@ -1,13 +1,17 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../transfer/file_selection.dart';
+import '../../transfer/folder_archive_service.dart';
 import '../../ui/instruction_card.dart';
 import '../../ui/ui.dart';
 import '../../utils/file_utils.dart';
 import 'desktop_receiver_screen.dart';
 import 'desktop_sender_screen.dart';
+import 'windows_folder_picker_dialog.dart';
 
 /// Home screen for desktop platforms.
 ///
@@ -30,6 +34,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
     super.dispose();
   }
 
+  // ------------------------------------------------------------
+  // SELECT FILES
+  // ------------------------------------------------------------
+
   Future<void> _pickFiles() async {
     if (_isPicking) return;
 
@@ -38,15 +46,13 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
     });
 
     try {
-      final FilePickerResult? result =
-          await FilePicker.platform.pickFiles(
+      final FilePickerResult? result = await FilePicker.platform.pickFiles(
         allowMultiple: true,
         type: FileType.any,
         withData: false,
       );
 
       if (result == null || !mounted) return;
-
       _selection.addAll(result.files);
     } catch (error) {
       if (mounted) {
@@ -62,6 +68,73 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       }
     }
   }
+
+  // ------------------------------------------------------------
+  // SELECT FOLDER, PREVIEW ITS CONTENTS, THEN CREATE ZIP
+  // ------------------------------------------------------------
+
+  Future<void> _pickFolder() async {
+    if (_isPicking) return;
+
+    setState(() {
+      _isPicking = true;
+    });
+
+    try {
+      PlatformFile? folderZip;
+
+      if (Platform.isWindows) {
+        final String initialPath =
+            Platform.environment['USERPROFILE'] ?? Directory.current.path;
+
+        // This is an in-app file browser: folders can be opened, while files
+        // remain visible but cannot be selected. The current directory is
+        // the only selectable item.
+        final String? selectedPath = await showDialog<String>(
+          context: context,
+          builder: (BuildContext dialogContext) =>
+              WindowsFolderPickerDialog(initialPath: initialPath),
+        );
+
+        if (selectedPath == null || !mounted) return;
+
+        folderZip = await FolderArchiveService.createZipFromDirectoryPath(
+          selectedPath,
+        );
+      } else {
+        // Keep Android, iOS, and macOS folder selection unchanged.
+        folderZip = await FolderArchiveService.pickAndCreateZip();
+      }
+
+      if (folderZip == null || !mounted) return;
+
+      _selection.addAll(<PlatformFile>[folderZip]);
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Folder archive ready: ${folderZip.name}'),
+          ),
+        );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not select folder: $error')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isPicking = false;
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------
+  // NAVIGATION
+  // ------------------------------------------------------------
 
   void _openSender() {
     if (_selection.isEmpty) return;
@@ -82,6 +155,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       ),
     );
   }
+
+  // ------------------------------------------------------------
+  // CLEAR SELECTION
+  // ------------------------------------------------------------
 
   Future<void> _confirmClearAll() async {
     if (_selection.isEmpty) return;
@@ -115,6 +192,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       _selection.clear();
     }
   }
+
+  // ------------------------------------------------------------
+  // BUILD
+  // ------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -189,6 +270,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       ),
     );
   }
+
+  // ------------------------------------------------------------
+  // LEFT PANE
+  // ------------------------------------------------------------
 
   Widget _buildLeftPane(BuildContext context) {
     final ColorScheme scheme = context.colors;
@@ -313,6 +398,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
     );
   }
 
+  // ------------------------------------------------------------
+  // FILE SELECTION CARD
+  // ------------------------------------------------------------
+
   Widget _buildSelectionCard(BuildContext context) {
     final bool hasFiles = _selection.isNotEmpty;
     final List<PlatformFile> files = _selection.files;
@@ -332,23 +421,46 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                 : null,
           ),
           const SizedBox(height: AppSpacing.md),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(160, 44),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(160, 44),
+                ),
+                onPressed: _isPicking ? null : _pickFiles,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add files (Ctrl+O)'),
               ),
-              onPressed: _isPicking ? null : _pickFiles,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Add files (Ctrl+O)'),
-            ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(160, 44),
+                ),
+                onPressed: _isPicking ? null : _pickFolder,
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: const Text('Send a folder'),
+              ),
+            ],
           ),
+          if (_isPicking) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            const LinearProgressIndicator(),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              'Preparing your selection...',
+              style: context.text.bodyMedium?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
+          ],
           const SizedBox(height: AppSpacing.md),
           if (!hasFiles)
             const EmptyState(
               icon: Icons.folder_open_outlined,
               title: 'No files selected',
-              message: 'Choose Add files to pick what you want to share.',
+              message:
+                  'Choose Add files or Send a folder to pick what you want to share.',
             )
           else ...<Widget>[
             Wrap(

@@ -54,3 +54,9 @@ app.*.map.json
 
 # Generated Gradle reports
 /android/build/reports/
+
+*.apk
+*.zip
+*.backup
+*.bak
+ShareCare-Windows-*/

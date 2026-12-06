@@ -1,8 +1,3 @@
-import 'transfer/folder_archive_service.dart';
-import 'transfer/folder_archive_receiver.dart';
-import 'platform/platform_info.dart';
-import 'screens/desktop/desktop_home_screen.dart';
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -14,10 +9,17 @@ import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'platform/platform_info.dart';
+import 'screens/desktop/desktop_home_screen.dart';
+import 'transfer/fast_downloader.dart';
+import 'transfer/folder_archive_receiver.dart';
+import 'transfer/folder_archive_service.dart';
 import 'transfer/sender_service.dart';
+import 'transfer/transfer_models.dart';
 import 'ui/app_theme.dart';
 import 'ui/theme_controller.dart';
 import 'ui/widgets.dart';
+import 'utils/file_utils.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -97,207 +99,6 @@ class _ShareCareAppState extends State<ShareCareApp> {
       ),
     );
   }
-}
-
-String formatBytes(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-
-  if (bytes < 1024 * 1024) {
-    return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  }
-
-  if (bytes < 1024 * 1024 * 1024) {
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-}
-
-/// Returns an icon based on the filename extension.
-IconData iconForFile(String name) {
-  final String lower = name.toLowerCase();
-
-  if ([
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.webp',
-    '.gif',
-    '.bmp',
-    '.heic',
-    '.heif',
-    '.tif',
-    '.tiff',
-    '.svg',
-  ].any(lower.endsWith)) {
-    return Icons.image_outlined;
-  }
-
-  if ([
-    '.mp4',
-    '.mov',
-    '.mkv',
-    '.avi',
-    '.webm',
-    '.3gp',
-    '.mpeg',
-    '.mpg',
-    '.wmv',
-    '.m4v',
-  ].any(lower.endsWith)) {
-    return Icons.video_file_outlined;
-  }
-
-  if ([
-    '.mp3',
-    '.wav',
-    '.aac',
-    '.m4a',
-    '.flac',
-    '.ogg',
-    '.opus',
-  ].any(lower.endsWith)) {
-    return Icons.audio_file_outlined;
-  }
-
-  if (lower.endsWith('.pdf')) {
-    return Icons.picture_as_pdf_outlined;
-  }
-
-  if (lower.endsWith('.apk')) {
-    return Icons.android_outlined;
-  }
-
-  if (['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2'].any(lower.endsWith)) {
-    return Icons.folder_zip_outlined;
-  }
-
-  if (['.doc', '.docx', '.odt', '.rtf'].any(lower.endsWith)) {
-    return Icons.description_outlined;
-  }
-
-  if (['.xls', '.xlsx', '.csv', '.ods'].any(lower.endsWith)) {
-    return Icons.table_chart_outlined;
-  }
-
-  if (['.ppt', '.pptx', '.odp'].any(lower.endsWith)) {
-    return Icons.slideshow_outlined;
-  }
-
-  if ([
-    '.txt',
-    '.md',
-    '.json',
-    '.xml',
-    '.html',
-    '.css',
-    '.js',
-    '.dart',
-    '.java',
-    '.py',
-    '.kt',
-    '.c',
-    '.cpp',
-    '.h',
-  ].any(lower.endsWith)) {
-    return Icons.code_outlined;
-  }
-
-  return Icons.insert_drive_file_outlined;
-}
-
-/// Cleans invalid filename characters without changing the extension.
-///
-/// Examples:
-/// presentation.pptx -> presentation.pptx
-/// report.pdf        -> report.pdf
-/// movie.mp4         -> movie.mp4
-/// archive.tar.gz    -> archive.tar.gz
-String safeReceivedFileName(String originalName) {
-  String cleaned = originalName
-      .replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1F]'), '_')
-      .trim();
-
-  cleaned = cleaned.replaceAll(RegExp(r'[. ]+$'), '');
-
-  if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
-    return 'shared_file';
-  }
-
-  // Separate the base name from its final extension.
-  // Hidden filenames such as ".env" are kept intact.
-  final int dotIndex = cleaned.lastIndexOf('.');
-
-  if (dotIndex <= 0 || dotIndex == cleaned.length - 1) {
-    return cleaned;
-  }
-
-  final String baseName = cleaned.substring(0, dotIndex);
-  final String extension = cleaned.substring(dotIndex);
-
-  // Reconstruct with the extension exactly once.
-  return '$baseName$extension';
-}
-
-/// MIME type for a file name. Android's "Save as" dialog needs it to know
-/// where the extension starts, so a duplicate becomes "report (1).pdf"
-/// instead of "report.pdf (1)".
-String mimeTypeForFile(String name) {
-  const Map<String, String> mimeTypes = <String, String>{
-    // Documents
-    'pdf': 'application/pdf',
-    'doc': 'application/msword',
-    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'xls': 'application/vnd.ms-excel',
-    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'ppt': 'application/vnd.ms-powerpoint',
-    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    'odt': 'application/vnd.oasis.opendocument.text',
-    'ods': 'application/vnd.oasis.opendocument.spreadsheet',
-    'odp': 'application/vnd.oasis.opendocument.presentation',
-    'rtf': 'application/rtf',
-    'txt': 'text/plain',
-    'csv': 'text/csv',
-    'json': 'application/json',
-    'html': 'text/html',
-    // Images
-    'jpg': 'image/jpeg',
-    'jpeg': 'image/jpeg',
-    'png': 'image/png',
-    'gif': 'image/gif',
-    'webp': 'image/webp',
-    'bmp': 'image/bmp',
-    'heic': 'image/heic',
-    'heif': 'image/heif',
-    // Video
-    'mp4': 'video/mp4',
-    'm4v': 'video/x-m4v',
-    'mkv': 'video/x-matroska',
-    'mov': 'video/quicktime',
-    'avi': 'video/x-msvideo',
-    'webm': 'video/webm',
-    '3gp': 'video/3gpp',
-    'mpeg': 'video/mpeg',
-    'mpg': 'video/mpeg',
-    'wmv': 'video/x-ms-wmv',
-    // Audio
-    'mp3': 'audio/mpeg',
-    'wav': 'audio/x-wav',
-    'flac': 'audio/flac',
-    // Archives and apps
-    'zip': 'application/zip',
-    '7z': 'application/x-7z-compressed',
-    'rar': 'application/x-rar-compressed',
-    'apk': 'application/vnd.android.package-archive',
-  };
-
-  final int dot = name.lastIndexOf('.');
-  if (dot <= 0 || dot == name.length - 1) {
-    return 'application/octet-stream';
-  }
-
-  return mimeTypes[name.substring(dot + 1).toLowerCase()] ??
-      'application/octet-stream';
 }
 
 // ===========================================================================
@@ -1323,26 +1124,6 @@ class _ConnectStepsCard extends StatelessWidget {
 // Receiver screen
 // ===========================================================================
 
-class ReceivedFile {
-  const ReceivedFile({
-    required this.id,
-    required this.name,
-    required this.size,
-  });
-
-  final String id;
-  final String name;
-  final int size;
-
-  factory ReceivedFile.fromJson(Map<String, dynamic> json) {
-    return ReceivedFile(
-      id: json['id'] as String,
-      name: json['name'] as String,
-      size: (json['size'] as num).toInt(),
-    );
-  }
-}
-
 class ReceiverScreen extends StatefulWidget {
   const ReceiverScreen({super.key});
 
@@ -1573,69 +1354,53 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
       _status = 'Downloading ${file.name}...';
     });
 
-    final HttpClient client = HttpClient();
-    String? temporaryPath;
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8)
+      // Keep connections open between blocks of the same file.
+      ..idleTimeout = const Duration(seconds: 60);
+    Directory? tempDirectory;
 
     try {
-      final Uri uri = Uri(
-        scheme: 'http',
-        host: host,
-        port: port,
-        path: '/download',
-        queryParameters: <String, String>{'token': token, 'id': file.id},
-      );
-
-      final HttpClientRequest request = await client.getUrl(uri);
-      final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 30),
-      );
-
-      if (response.statusCode != HttpStatus.ok) {
-        final String errorBody = await response.transform(utf8.decoder).join();
-
-        throw HttpException(
-          'Download failed (${response.statusCode}): $errorBody',
-        );
-      }
-
-      final Directory tempDirectory = await Directory.systemTemp.createTemp(
-        'sharecare_',
-      );
+      tempDirectory = await Directory.systemTemp.createTemp('sharecare_');
 
       final String safeName = safeReceivedFileName(file.name);
-      final File temporaryFile = File('${tempDirectory.path}/$safeName');
+      final File temporaryFile = File(
+        '${tempDirectory.path}${Platform.pathSeparator}$safeName',
+      );
 
-      temporaryPath = temporaryFile.path;
+      // Large files are fetched over several connections, written in big
+      // batches and resumed after a dropped connection. Rebuilding the whole
+      // screen for every network chunk (the old behaviour) starved the
+      // socket reads on the UI thread and was the main cause of slow speed.
+      final FastDownloader downloader = FastDownloader(
+        client: client,
+        uri: Uri(
+          scheme: 'http',
+          host: host,
+          port: port,
+          path: '/download',
+          queryParameters: <String, String>{'token': token, 'id': file.id},
+        ),
+        target: temporaryFile,
+        expectedSize: file.size,
+        onProgress: (int received, int total) {
+          if (!mounted) return;
 
-      final IOSink sink = temporaryFile.openWrite();
-      int received = 0;
+          final double progress = total > 0
+              ? (received / total).clamp(0.0, 1.0)
+              : 0.0;
 
-      try {
-        await for (final List<int> chunk in response) {
-          sink.add(chunk);
-          received += chunk.length;
-
-          if (mounted) {
+          // Rebuild only when the bar visibly moves.
+          if (progress >= 1 || (progress - _downloadProgress).abs() >= 0.01) {
             setState(() {
-              _downloadProgress = file.size > 0
-                  ? (received / file.size).clamp(0.0, 1.0)
-                  : 0;
+              _downloadProgress = progress;
             });
           }
-        }
-      } finally {
-        await sink.flush();
-        await sink.close();
-      }
+        },
+      );
 
-      final int actualSize = await temporaryFile.length();
+      await downloader.run();
 
-      if (actualSize != received || received != file.size) {
-        throw FileSystemException(
-          'File size mismatch. Expected ${file.size} bytes, '
-          'received $received bytes.',
-        );
-      }
       if (FolderArchiveReceiver.isFolderArchiveName(safeName)) {
         if (mounted) {
           setState(() {
@@ -1702,10 +1467,9 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
     } finally {
       client.close(force: true);
 
-      if (temporaryPath != null) {
+      if (tempDirectory != null) {
         try {
-          await File(temporaryPath).delete();
-          await File(temporaryPath).parent.delete();
+          await tempDirectory.delete(recursive: true);
         } catch (_) {
           // Best-effort temporary-file cleanup.
         }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 
@@ -65,18 +66,51 @@ class _PreparedSendFile {
   final int size;
 }
 
+/// A parsed `Range: bytes=...` header. [endExclusive] is one past the last
+/// byte to send.
+class _ByteRange {
+  const _ByteRange(this.start, this.endExclusive) : satisfiable = true;
+
+  const _ByteRange.unsatisfiable()
+    : start = 0,
+      endExclusive = 0,
+      satisfiable = false;
+
+  final int start;
+  final int endExclusive;
+  final bool satisfiable;
+}
+
+/// Progress of one file, summed over every request that is serving it.
+/// A receiver may download several blocks of the same file at once.
+class _SendTally {
+  int sent = 0;
+  int active = 0;
+  int lastReportMs = 0;
+  int lastActivityMs = -1;
+}
+
 /// Local HTTP server that offers the selected files to one receiver.
 ///
-/// Protocol (unchanged): every request carries `?token=...`.
+/// Protocol (unchanged, plus optional ranges): every request carries
+/// `?token=...`.
 ///   GET /health    -> {"app":"ShareCare","status":"ready"}
 ///   GET /pair      -> {"status":"paired",...}   (unlocks the two routes below)
 ///   GET /files     -> {"files":[{"id","name","size"}, ...]}
-///   GET /download  -> raw bytes of file `id`
+///   GET /download  -> raw bytes of file `id`. A `Range: bytes=a-b` header is
+///                     answered with 206, which lets the receiver fetch large
+///                     files over several connections and resume after a drop.
+///                     Receivers that send no Range header get the whole file
+///                     exactly as before.
 class LocalSenderService {
   LocalSenderService({required List<PlatformFile> files})
     : _selectedFiles = List<PlatformFile>.unmodifiable(files);
 
   static const Duration _progressInterval = Duration(milliseconds: 100);
+
+  // Size of each disk read that feeds the socket. The default File.openRead
+  // reads 64 KB at a time, which is a lot of event-loop round trips per GB.
+  static const int _readChunkSize = 512 * 1024;
 
   // Adapter names that are usually not the Wi-Fi / Ethernet the other device
   // is on (virtual switches, VPNs, mobile data). They are listed last.
@@ -109,6 +143,9 @@ class LocalSenderService {
   List<_PreparedSendFile>? _preparedFiles;
   Directory? _stagingDirectory;
   bool _filePreparationFailed = false;
+
+  final Map<int, _SendTally> _tallies = <int, _SendTally>{};
+  final Stopwatch _uptime = Stopwatch()..start();
 
   HttpServer? _server;
   bool _supportsIpv6Connections = false;
@@ -192,6 +229,9 @@ class LocalSenderService {
         _supportsIpv6Connections = false;
         server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
       }
+      // Files are binary and the Content-Length is known, so gzip would only
+      // burn CPU.
+      server.autoCompress = false;
       _server = server;
 
       await _refreshCandidates();
@@ -592,72 +632,188 @@ class LocalSenderService {
   }
 
   Future<void> _sendFile(HttpRequest request, int fileId) async {
-    final List<_PreparedSendFile> preparedFiles =
-        _preparedFiles ?? const <_PreparedSendFile>[];
-    if (fileId < 0 || fileId >= preparedFiles.length) {
-      await _writeJson(request, HttpStatus.notFound, <String, Object>{
-        'error': 'File not found',
-      });
-      return;
-    }
-
-    final _PreparedSendFile selectedFile = preparedFiles[fileId];
+    // _route has already checked that fileId is in range.
+    final _PreparedSendFile selectedFile = _preparedFiles![fileId];
     final File file = selectedFile.file;
 
-    if (!await file.exists()) {
+    final int length;
+
+    try {
+      length = await file.length();
+    } on FileSystemException {
       await _writeJson(request, HttpStatus.notFound, <String, Object>{
         'error': 'The selected file is no longer available',
       });
       return;
     }
 
-    final int length = await file.length();
     final HttpResponse response = request.response;
+    final _ByteRange? range = _parseRange(
+      request.headers.value(HttpHeaders.rangeHeader),
+      length,
+    );
 
-    response.statusCode = HttpStatus.ok;
+    if (range != null && !range.satisfiable) {
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+      await _writeJson(
+        request,
+        HttpStatus.requestedRangeNotSatisfiable,
+        <String, Object>{'error': 'Requested range not satisfiable'},
+      );
+      return;
+    }
+
+    final int start = range?.start ?? 0;
+    final int end = range?.endExclusive ?? length;
+
+    response.statusCode = range == null
+        ? HttpStatus.ok
+        : HttpStatus.partialContent;
     response.headers.contentType = ContentType('application', 'octet-stream');
-    response.headers.set(HttpHeaders.contentLengthHeader, length);
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    response.headers.set(HttpHeaders.contentLengthHeader, end - start);
     response.headers.set(
       'Content-Disposition',
       'attachment; filename="${_safeFileName(selectedFile.name)}"',
     );
     response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
 
-    int sent = 0;
-    int lastReport = 0;
-    final Stopwatch clock = Stopwatch()..start();
+    if (range != null) {
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-${end - 1}/$length',
+      );
+    }
 
-    _emit(fileId, SendState.started, 0, length);
+    final _SendTally tally = _tallies.putIfAbsent(fileId, _SendTally.new);
+    final int beganMs = _uptime.elapsedMilliseconds;
+
+    // A new download of this file starts when nothing is being served and the
+    // last one finished or went quiet. Requests that overlap, or follow each
+    // other closely, are blocks of the same download.
+    if (tally.active == 0 &&
+        (tally.lastActivityMs < 0 ||
+            tally.sent >= length ||
+            beganMs - tally.lastActivityMs > 5000)) {
+      tally.sent = 0;
+      tally.lastReportMs = 0;
+      _emit(fileId, SendState.started, 0, length);
+    }
+
+    tally.active++;
+    tally.lastActivityMs = beganMs;
+
+    bool delivered = false;
 
     try {
       await response.addStream(
-        file.openRead().map((List<int> chunk) {
-          sent += chunk.length;
+        _readRange(file, start, end).map((List<int> chunk) {
+          final int now = _uptime.elapsedMilliseconds;
 
-          final int now = clock.elapsedMilliseconds;
-          if (now - lastReport >= _progressInterval.inMilliseconds) {
-            lastReport = now;
-            _emit(fileId, SendState.progress, sent, length);
+          tally.sent = min(tally.sent + chunk.length, length);
+          tally.lastActivityMs = now;
+
+          if (now - tally.lastReportMs >= _progressInterval.inMilliseconds) {
+            tally.lastReportMs = now;
+            _emit(fileId, SendState.progress, tally.sent, length);
           }
 
           return chunk;
         }),
       );
       await response.close();
+      delivered = true;
     } catch (_) {
       // The receiver cancelled, the network dropped, or the file changed
       // while it was being read.
-      _emit(fileId, SendState.failed, sent, length);
-
       try {
         await response.close();
       } catch (_) {
         // The connection is already gone.
       }
-      return;
+    } finally {
+      tally.active--;
     }
 
-    _emit(fileId, SendState.completed, length, length);
+    if (tally.active == 0) {
+      if (delivered && tally.sent >= length) {
+        _emit(fileId, SendState.completed, length, length);
+      } else if (!delivered && tally.sent < length) {
+        _emit(fileId, SendState.failed, tally.sent, length);
+      }
+    }
+  }
+
+  /// Reads bytes [start, endExclusive) of [file] in large pieces. Closing the
+  /// subscription (receiver disconnected) closes the file as well.
+  Stream<List<int>> _readRange(File file, int start, int endExclusive) async* {
+    final RandomAccessFile reader = await file.open();
+
+    try {
+      if (start > 0) {
+        await reader.setPosition(start);
+      }
+
+      int remaining = endExclusive - start;
+
+      while (remaining > 0) {
+        final Uint8List data = await reader.read(min(remaining, _readChunkSize));
+
+        if (data.isEmpty) {
+          throw FileSystemException('The file ended early', file.path);
+        }
+
+        remaining -= data.length;
+        yield data;
+      }
+    } finally {
+      await reader.close();
+    }
+  }
+
+  /// Understands `bytes=a-b`, `bytes=a-` and `bytes=-n`. Returns null when
+  /// there is no usable header (the whole file is sent), and an unsatisfiable
+  /// range when the request lies outside the file.
+  _ByteRange? _parseRange(String? header, int length) {
+    if (header == null) return null;
+
+    final RegExpMatch? match = RegExp(
+      r'^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$',
+    ).firstMatch(header);
+
+    if (match == null) return null;
+
+    final String first = match.group(1)!;
+    final String second = match.group(2)!;
+
+    if (first.isEmpty && second.isEmpty) return null;
+
+    final int start;
+    final int endInclusive;
+
+    if (first.isEmpty) {
+      final int? suffix = int.tryParse(second);
+      if (suffix == null) return null;
+      if (suffix == 0) return const _ByteRange.unsatisfiable();
+
+      start = max(0, length - suffix);
+      endInclusive = length - 1;
+    } else {
+      final int? parsedStart = int.tryParse(first);
+      if (parsedStart == null) return null;
+
+      final int? parsedEnd = second.isEmpty ? length - 1 : int.tryParse(second);
+      if (parsedEnd == null) return null;
+
+      start = parsedStart;
+      endInclusive = min(parsedEnd, length - 1);
+    }
+
+    if (start >= length || start > endInclusive) {
+      return const _ByteRange.unsatisfiable();
+    }
+
+    return _ByteRange(start, endInclusive + 1);
   }
 
   void _emit(int fileId, SendState state, int sent, int total) {
@@ -744,6 +900,7 @@ class LocalSenderService {
     _localAddress = null;
     _candidates = const <LocalAddress>[];
     _isPaired = false;
+    _tallies.clear();
 
     if (server != null) {
       await server.close(force: true);

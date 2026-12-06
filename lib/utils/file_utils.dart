@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 String formatBytes(int bytes) {
@@ -119,6 +118,7 @@ String numberedFileName(String name, int attempt) {
 
 String mimeTypeForFile(String name) {
   const Map<String, String> mimeTypes = <String, String>{
+    // Documents
     'pdf': 'application/pdf',
     'doc': 'application/msword',
     'docx':
@@ -129,19 +129,42 @@ String mimeTypeForFile(String name) {
     'ppt': 'application/vnd.ms-powerpoint',
     'pptx':
         'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'odt': 'application/vnd.oasis.opendocument.text',
+    'ods': 'application/vnd.oasis.opendocument.spreadsheet',
+    'odp': 'application/vnd.oasis.opendocument.presentation',
+    'rtf': 'application/rtf',
     'txt': 'text/plain',
     'csv': 'text/csv',
     'json': 'application/json',
+    'html': 'text/html',
+    // Images
     'jpg': 'image/jpeg',
     'jpeg': 'image/jpeg',
     'png': 'image/png',
     'gif': 'image/gif',
     'webp': 'image/webp',
+    'bmp': 'image/bmp',
+    'heic': 'image/heic',
+    'heif': 'image/heif',
+    // Video
     'mp4': 'video/mp4',
+    'm4v': 'video/x-m4v',
+    'mkv': 'video/x-matroska',
     'mov': 'video/quicktime',
+    'avi': 'video/x-msvideo',
+    'webm': 'video/webm',
+    '3gp': 'video/3gpp',
+    'mpeg': 'video/mpeg',
+    'mpg': 'video/mpeg',
+    'wmv': 'video/x-ms-wmv',
+    // Audio
     'mp3': 'audio/mpeg',
-    'wav': 'audio/wav',
+    'wav': 'audio/x-wav',
+    'flac': 'audio/flac',
+    // Archives and apps
     'zip': 'application/zip',
+    '7z': 'application/x-7z-compressed',
+    'rar': 'application/x-rar-compressed',
     'apk': 'application/vnd.android.package-archive',
   };
 

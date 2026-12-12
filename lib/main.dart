@@ -5,19 +5,22 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'platform/android_file_saver.dart';
+import 'platform/file_saver.dart';
 import 'platform/platform_info.dart';
 import 'screens/desktop/desktop_home_screen.dart';
-import 'transfer/fast_downloader.dart';
 import 'transfer/folder_archive_receiver.dart';
 import 'transfer/folder_archive_service.dart';
+import 'transfer/receiver_service.dart';
 import 'transfer/sender_service.dart';
 import 'transfer/transfer_models.dart';
+import 'transfer/transfer_progress.dart';
 import 'ui/app_theme.dart';
 import 'ui/theme_controller.dart';
+import 'ui/transfer_progress_panel.dart';
 import 'ui/widgets.dart';
 import 'utils/file_utils.dart';
 
@@ -1124,6 +1127,15 @@ class _ConnectStepsCard extends StatelessWidget {
 // Receiver screen
 // ===========================================================================
 
+enum _RxPhase { idle, queued, downloading, saved, failed }
+
+class _RxStatus {
+  const _RxStatus(this.phase, {this.message});
+
+  final _RxPhase phase;
+  final String? message;
+}
+
 class ReceiverScreen extends StatefulWidget {
   const ReceiverScreen({super.key});
 
@@ -1134,28 +1146,40 @@ class ReceiverScreen extends StatefulWidget {
 class _ReceiverScreenState extends State<ReceiverScreen> {
   final MobileScannerController _scannerController = MobileScannerController();
 
+  /// Saves into one folder that the user picks once per connection.
+  final AndroidFileSaver _saver = AndroidFileSaver();
+
+  ReceiverService? _service;
+
   bool _isConnecting = false;
   bool _hasProcessedCode = false;
-  bool _isLoadingFiles = false;
+  bool _isDownloading = false;
+  bool _cancelRequested = false;
+
+  /// Changes on every connect/disconnect so a download loop that belongs to an
+  /// old connection can tell it must stop touching the screen.
+  int _sessionId = 0;
 
   String _status = 'Scan the QR code shown on the sending device.';
-
-  String? _host;
-  int? _port;
-  String? _token;
   String? _errorMessage;
 
   List<ReceivedFile> _files = <ReceivedFile>[];
-  final Set<String> _savedFiles = <String>{};
+  final Set<String> _selectedIds = <String>{};
+  final Map<String, _RxStatus> _items = <String, _RxStatus>{};
 
-  String? _downloadingId;
-  double _downloadProgress = 0;
+  TransferTracker? _tracker;
 
   @override
   void dispose() {
+    _sessionId++;
+    _service?.dispose();
     _scannerController.dispose();
     super.dispose();
   }
+
+  // -------------------------------------------------------------------------
+  // Pairing
+  // -------------------------------------------------------------------------
 
   Future<void> _onDetect(BarcodeCapture capture) async {
     if (_isConnecting || _hasProcessedCode) return;
@@ -1178,51 +1202,39 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
       _status = 'Reading pairing information...';
     });
 
+    ReceiverService? created;
+
     try {
-      final dynamic decoded = jsonDecode(rawValue);
-
-      if (decoded is! Map<String, dynamic> ||
-          decoded['app'] != 'ShareCare' ||
-          decoded['version'] != 1 ||
-          decoded['host'] is! String ||
-          decoded['port'] is! int ||
-          decoded['token'] is! String) {
-        throw const FormatException('Invalid ShareCare QR code.');
-      }
-
-      final String host = decoded['host'] as String;
-      final int port = decoded['port'] as int;
-      final String token = decoded['token'] as String;
-
-      if (host.isEmpty || port < 1 || port > 65535 || token.isEmpty) {
-        throw const FormatException('Invalid connection details.');
-      }
-
-      final Map<String, dynamic> result = await _getJson(
-        host,
-        port,
-        '/pair',
-        token,
+      final PairingInfo pairing = PairingInfo.fromPayload(rawValue);
+      final ReceiverService service = ReceiverService(
+        pairing: pairing,
+        fileSaver: _saver,
       );
+      created = service;
 
-      if (result['status'] != 'paired') {
-        throw const FormatException(
-          'The sending device did not confirm pairing.',
-        );
+      await service.pair();
+      final List<ReceivedFile> files = await service.fetchFiles();
+
+      if (!mounted) {
+        service.dispose();
+        return;
       }
-
-      _host = host;
-      _port = port;
-      _token = token;
-
-      await _loadFiles();
-
-      if (!mounted) return;
 
       setState(() {
-        _status = 'Paired successfully. Choose a file to receive.';
+        _sessionId++;
+        _service = service;
+        _files = files;
+        _items.clear();
+        _selectedIds
+          ..clear()
+          ..addAll(files.map((ReceivedFile f) => f.id));
+        _status = files.isEmpty
+            ? 'Connected, but the sender has no files to share.'
+            : 'Connected. Choose the files you want, then tap Download.';
       });
     } catch (error) {
+      created?.dispose();
+
       if (!mounted) return;
 
       setState(() {
@@ -1239,266 +1251,275 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
     }
   }
 
-  Future<Map<String, dynamic>> _getJson(
-    String host,
-    int port,
-    String path,
-    String token,
-  ) async {
-    final HttpClient client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 8);
-
-    try {
-      final Uri uri = Uri(
-        scheme: 'http',
-        host: host,
-        port: port,
-        path: path,
-        queryParameters: <String, String>{'token': token},
-      );
-
-      final HttpClientRequest request = await client.getUrl(uri);
-      final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
-
-      final String body = await response.transform(utf8.decoder).join();
-
-      final dynamic decoded = jsonDecode(body);
-
-      if (response.statusCode != HttpStatus.ok) {
-        throw HttpException(
-          decoded is Map<String, dynamic>
-              ? (decoded['error']?.toString() ?? 'Request failed')
-              : 'Request failed (${response.statusCode})',
-        );
-      }
-
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Unexpected server response.');
-      }
-
-      return decoded;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  Future<void> _loadFiles() async {
-    final String? host = _host;
-    final int? port = _port;
-    final String? token = _token;
-
-    if (host == null || port == null || token == null) return;
-
-    setState(() {
-      _isLoadingFiles = true;
-    });
-
-    try {
-      final Map<String, dynamic> result = await _getJson(
-        host,
-        port,
-        '/files',
-        token,
-      );
-
-      final dynamic rawFiles = result['files'];
-
-      if (rawFiles is! List) {
-        throw const FormatException(
-          'The sending device returned an invalid file list.',
-        );
-      }
-
-      final List<ReceivedFile> received = <ReceivedFile>[];
-
-      for (final dynamic item in rawFiles) {
-        if (item is Map<String, dynamic>) {
-          received.add(ReceivedFile.fromJson(item));
-        }
-      }
-
-      if (!mounted) return;
-
-      setState(() {
-        _files = received;
-      });
-    } catch (error) {
-      if (!mounted) return;
-
-      setState(() {
-        _errorMessage = error.toString();
-      });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoadingFiles = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _receiveFile(ReceivedFile file) async {
-    final String? host = _host;
-    final int? port = _port;
-    final String? token = _token;
-
-    if (host == null || port == null || token == null) return;
-    if (_downloadingId != null) return;
-
-    setState(() {
-      _downloadingId = file.id;
-      _downloadProgress = 0;
-      _errorMessage = null;
-      _status = 'Downloading ${file.name}...';
-    });
-
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8)
-      // Keep connections open between blocks of the same file.
-      ..idleTimeout = const Duration(seconds: 60);
-    Directory? tempDirectory;
-
-    try {
-      tempDirectory = await Directory.systemTemp.createTemp('sharecare_');
-
-      final String safeName = safeReceivedFileName(file.name);
-      final File temporaryFile = File(
-        '${tempDirectory.path}${Platform.pathSeparator}$safeName',
-      );
-
-      // Large files are fetched over several connections, written in big
-      // batches and resumed after a dropped connection. Rebuilding the whole
-      // screen for every network chunk (the old behaviour) starved the
-      // socket reads on the UI thread and was the main cause of slow speed.
-      final FastDownloader downloader = FastDownloader(
-        client: client,
-        uri: Uri(
-          scheme: 'http',
-          host: host,
-          port: port,
-          path: '/download',
-          queryParameters: <String, String>{'token': token, 'id': file.id},
-        ),
-        target: temporaryFile,
-        expectedSize: file.size,
-        onProgress: (int received, int total) {
-          if (!mounted) return;
-
-          final double progress = total > 0
-              ? (received / total).clamp(0.0, 1.0)
-              : 0.0;
-
-          // Rebuild only when the bar visibly moves.
-          if (progress >= 1 || (progress - _downloadProgress).abs() >= 0.01) {
-            setState(() {
-              _downloadProgress = progress;
-            });
-          }
-        },
-      );
-
-      await downloader.run();
-
-      if (FolderArchiveReceiver.isFolderArchiveName(safeName)) {
-        if (mounted) {
-          setState(() {
-            _status = 'Preparing to extract the received folder...';
-          });
-        }
-
-        final String? extractedFolder =
-            await FolderArchiveReceiver.extractOnAndroid(
-              zipPath: temporaryFile.path,
-              suggestedFolderName:
-                  FolderArchiveReceiver.folderNameFromArchiveName(safeName),
-            );
-
-        if (!mounted) return;
-
-        if (extractedFolder == null) {
-          setState(() {
-            _status = 'Folder extraction cancelled.';
-          });
-        } else {
-          setState(() {
-            _savedFiles.add(file.id);
-            _status = 'Folder "$extractedFolder" received successfully.';
-          });
-        }
-
-        return;
-      }
-
-      if (!mounted) return;
-
-      setState(() {
-        _status = 'Download complete. Choose where to save $safeName.';
-      });
-
-      final String? savedPath = await FlutterFileDialog.saveFile(
-        params: SaveFileDialogParams(
-          sourceFilePath: temporaryFile.path,
-          fileName: safeName,
-          mimeTypesFilter: <String>[mimeTypeForFile(safeName)],
-        ),
-      );
-
-      if (!mounted) return;
-
-      if (savedPath == null) {
-        setState(() {
-          _status = 'Save cancelled for ${file.name}.';
-        });
-      } else {
-        setState(() {
-          _savedFiles.add(file.id);
-          _status = 'Saved $safeName successfully.';
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _errorMessage = error.toString();
-          _status = 'Could not receive ${file.name}.';
-        });
-      }
-    } finally {
-      client.close(force: true);
-
-      if (tempDirectory != null) {
-        try {
-          await tempDirectory.delete(recursive: true);
-        } catch (_) {
-          // Best-effort temporary-file cleanup.
-        }
-      }
-
-      if (mounted) {
-        setState(() {
-          _downloadingId = null;
-          _downloadProgress = 0;
-        });
-      }
-    }
-  }
-
   Future<void> _scanAgain() async {
+    _sessionId++;
+    _cancelRequested = true;
+    _service?.dispose();
+
     setState(() {
+      _service = null;
       _hasProcessedCode = false;
       _isConnecting = false;
-      _host = null;
-      _port = null;
-      _token = null;
+      _isDownloading = false;
+      _tracker = null;
       _files = <ReceivedFile>[];
-      _savedFiles.clear();
+      _selectedIds.clear();
+      _items.clear();
       _errorMessage = null;
       _status = 'Scan the QR code shown on the sending device.';
     });
 
     await _scannerController.start();
   }
+
+  // -------------------------------------------------------------------------
+  // Destination folder
+  // -------------------------------------------------------------------------
+
+  Future<bool> _chooseFolder() async {
+    try {
+      final bool chosen = await _saver.chooseDestination();
+
+      if (mounted) {
+        setState(() {
+          if (chosen) _errorMessage = null;
+        });
+      }
+
+      return chosen;
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = error.toString();
+          _status = 'Could not use that folder.';
+        });
+      }
+
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Downloading
+  // -------------------------------------------------------------------------
+
+  void _toggleAll(bool selectAll) {
+    setState(() {
+      _selectedIds.clear();
+
+      if (selectAll) {
+        for (final ReceivedFile file in _files) {
+          if (_items[file.id]?.phase != _RxPhase.saved) {
+            _selectedIds.add(file.id);
+          }
+        }
+      }
+    });
+  }
+
+  void _cancelDownload() {
+    if (!_isDownloading) return;
+
+    _cancelRequested = true;
+    _service?.cancelDownload();
+
+    setState(() {
+      _status = 'Cancelling...';
+    });
+  }
+
+  /// Folder archives are unpacked into the chosen folder instead of being
+  /// saved as a ZIP.
+  Future<SaveResult> _commitFolderArchive(
+    StagedFile staged,
+    String safeName,
+  ) async {
+    final String? destination = _saver.destinationUri;
+
+    if (destination == null) {
+      throw const TransferException('Choose a destination folder first.');
+    }
+
+    final String? folder = await FolderArchiveReceiver.extractOnAndroid(
+      zipPath: staged.file.path,
+      suggestedFolderName: FolderArchiveReceiver.folderNameFromArchiveName(
+        safeName,
+      ),
+      destinationUri: destination,
+    );
+
+    if (folder == null) {
+      return const SaveResult.cancelled();
+    }
+
+    return SaveResult.saved(name: folder);
+  }
+
+  Future<void> _downloadSelected() async {
+    final ReceiverService? service = _service;
+    if (service == null || _isDownloading) return;
+
+    final List<ReceivedFile> queue = _files
+        .where(
+          (ReceivedFile f) =>
+              _selectedIds.contains(f.id) &&
+              _items[f.id]?.phase != _RxPhase.saved,
+        )
+        .toList();
+
+    if (queue.isEmpty) return;
+
+    // The folder is asked for once. Every file in the queue (and any later
+    // download in this connection) is saved there without another dialog.
+    if (_saver.destinationUri == null) {
+      final bool chosen = await _chooseFolder();
+      if (!chosen || !mounted) return;
+    }
+
+    // The connection may have been closed while the folder picker was open.
+    if (!identical(_service, service)) return;
+
+    final int session = _sessionId;
+
+    final TransferTracker tracker = TransferTracker(
+      totalBytes: queue.fold<int>(0, (int sum, ReceivedFile f) => sum + f.size),
+      totalFiles: queue.length,
+    );
+
+    setState(() {
+      _isDownloading = true;
+      _cancelRequested = false;
+      _errorMessage = null;
+      _tracker = tracker;
+
+      for (final ReceivedFile file in queue) {
+        _items[file.id] = const _RxStatus(_RxPhase.queued);
+      }
+    });
+
+    int saved = 0;
+    int failed = 0;
+    String? lastError;
+    bool cancelled = false;
+
+    for (int index = 0; index < queue.length; index++) {
+      final ReceivedFile file = queue[index];
+
+      if (_cancelRequested || !mounted || session != _sessionId) {
+        cancelled = true;
+        break;
+      }
+
+      setState(() {
+        tracker.startFile(file.name, file.size);
+        _items[file.id] = const _RxStatus(_RxPhase.downloading);
+        _status =
+            'Downloading ${file.name} (${index + 1} of ${queue.length})...';
+      });
+
+      try {
+        final bool isArchive = FolderArchiveReceiver.isFolderArchiveName(
+          file.name,
+        );
+
+        final SaveResult result = await service.receiveFile(
+          file,
+          onProgress: (int received, int total) {
+            if (!mounted || session != _sessionId) return;
+
+            setState(() {
+              tracker.updateCurrent(received);
+            });
+          },
+          onDownloaded: (String safeName) {
+            if (!mounted || session != _sessionId) return;
+
+            setState(() {
+              _status = isArchive
+                  ? 'Extracting $safeName...'
+                  : 'Saving $safeName...';
+            });
+          },
+          commitHandler: isArchive ? _commitFolderArchive : null,
+        );
+
+        tracker.finishFile();
+
+        if (!mounted || session != _sessionId) return;
+
+        if (result.wasSaved) {
+          saved++;
+
+          setState(() {
+            _items[file.id] = _RxStatus(
+              _RxPhase.saved,
+              message: isArchive
+                  ? 'Extracted to ${result.savedName}'
+                  : result.savedName,
+            );
+            _selectedIds.remove(file.id);
+          });
+        } else {
+          setState(() {
+            _items[file.id] = const _RxStatus(_RxPhase.idle);
+          });
+        }
+      } on TransferCancelledException {
+        tracker.abandonFile();
+        cancelled = true;
+
+        if (mounted && session == _sessionId) {
+          setState(() {
+            _items[file.id] = const _RxStatus(_RxPhase.idle);
+          });
+        }
+        break;
+      } catch (error) {
+        tracker.abandonFile();
+        failed++;
+        lastError = error.toString();
+
+        if (!mounted || session != _sessionId) return;
+
+        final String message = lastError;
+        setState(() {
+          _items[file.id] = _RxStatus(_RxPhase.failed, message: message);
+        });
+      }
+    }
+
+    if (!mounted || session != _sessionId) return;
+
+    setState(() {
+      _isDownloading = false;
+      _tracker = null;
+
+      for (final ReceivedFile file in queue) {
+        if (_items[file.id]?.phase == _RxPhase.queued) {
+          _items[file.id] = const _RxStatus(_RxPhase.idle);
+        }
+      }
+
+      if (cancelled) {
+        _status = saved == 0
+            ? 'Download cancelled.'
+            : 'Download cancelled. ${fileCountLabel(saved)} saved.';
+      } else if (failed > 0) {
+        _errorMessage = lastError;
+        _status =
+            '$saved saved, $failed could not be received. '
+            'See the list for details.';
+      } else {
+        _status =
+            'Saved ${fileCountLabel(saved)} to '
+            '${_saver.destinationPath ?? 'the chosen folder'}.';
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Build
+  // -------------------------------------------------------------------------
 
   Widget _buildStatusBanner(bool paired) {
     final String? error = _errorMessage;
@@ -1514,17 +1535,27 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
       );
     }
 
-    if (_downloadingId != null) {
-      return StatusBanner(
-        tone: StatusTone.progress,
-        title: 'Receiving file',
-        message: _status,
-        progress: _downloadProgress,
-        progressLabel: '${(_downloadProgress * 100).round()}% downloaded',
+    if (_isDownloading) {
+      final TransferTracker? tracker = _tracker;
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          StatusBanner(
+            tone: StatusTone.info,
+            icon: Icons.downloading_rounded,
+            title: 'Receiving files',
+            message: _status,
+          ),
+          if (tracker != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            TransferProgressPanel(tracker: tracker),
+          ],
+        ],
       );
     }
 
-    if (_isConnecting || _isLoadingFiles) {
+    if (_isConnecting) {
       return StatusBanner(
         tone: StatusTone.progress,
         title: 'Connecting',
@@ -1570,7 +1601,7 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
 
     return AppCard(
       padding: const EdgeInsets.symmetric(
-        vertical: AppSpacing.xxl,
+        vertical: AppSpacing.xl,
         horizontal: AppSpacing.lg,
       ),
       child: Column(
@@ -1593,86 +1624,249 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
     );
   }
 
+  Widget _buildDestinationCard(BuildContext context) {
+    final String? path = _saver.destinationPath;
+
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const SectionHeader(title: 'Save to'),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Icon(Icons.folder_outlined),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  path ??
+                      'No folder chosen yet. You will be asked once when '
+                          'you start a download.',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(minimumSize: const Size(170, 44)),
+              onPressed: _isDownloading ? null : _chooseFolder,
+              icon: const Icon(Icons.folder_open_outlined),
+              label: Text(path == null ? 'Choose folder' : 'Change folder'),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            'Every selected file is saved here without asking again. '
+            'Existing files are never overwritten; a new copy is saved '
+            'as "name (1)".',
+            style: context.text.bodyMedium?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilesSection(BuildContext context) {
+    final ColorScheme scheme = context.colors;
+
+    final List<ReceivedFile> selectable = _files
+        .where((ReceivedFile f) => _items[f.id]?.phase != _RxPhase.saved)
+        .toList();
+    final bool allSelected =
+        selectable.isNotEmpty &&
+        selectable.every((ReceivedFile f) => _selectedIds.contains(f.id));
+
+    int selectedBytes = 0;
+    int selectedCount = 0;
+    for (final ReceivedFile file in _files) {
+      if (_selectedIds.contains(file.id) &&
+          _items[file.id]?.phase != _RxPhase.saved) {
+        selectedBytes += file.size;
+        selectedCount++;
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SectionHeader(title: 'Files available (${_files.length})'),
+        const SizedBox(height: AppSpacing.md),
+        if (_files.isEmpty)
+          const EmptyState(
+            icon: Icons.folder_off_outlined,
+            title: 'No files to receive',
+            message: 'No files were selected on the sending device.',
+          )
+        else ...<Widget>[
+          Row(
+            children: <Widget>[
+              Checkbox(
+                value: allSelected,
+                onChanged: _isDownloading || selectable.isEmpty
+                    ? null
+                    : (bool? _) => _toggleAll(!allSelected),
+              ),
+              Expanded(
+                child: Text(
+                  selectedCount == 0
+                      ? 'Nothing selected'
+                      : '${fileCountLabel(selectedCount)} selected, '
+                            '${formatBytes(selectedBytes)}',
+                  style: context.text.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          ..._files.map(
+            (ReceivedFile file) => _buildReceivedFileTile(context, file),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(200, 52)),
+            onPressed: _isDownloading || selectedCount == 0
+                ? null
+                : _downloadSelected,
+            icon: const Icon(Icons.download_rounded),
+            label: Text(
+              selectedCount == 0
+                  ? 'Download selected'
+                  : 'Download selected ($selectedCount)',
+            ),
+          ),
+          if (_isDownloading) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(130, 48)),
+              onPressed: _cancelDownload,
+              icon: const Icon(Icons.stop_rounded),
+              label: const Text('Cancel'),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
   Widget _buildReceivedFileTile(BuildContext context, ReceivedFile file) {
-    final bool downloading = _downloadingId == file.id;
-    final bool saved = _savedFiles.contains(file.id);
     final ColorScheme scheme = context.colors;
     final StatusColors status = context.statusColors;
 
+    final _RxStatus? item = _items[file.id];
+    final _RxPhase phase = item?.phase ?? _RxPhase.idle;
+    final String? message = item?.message;
+    final bool saved = phase == _RxPhase.saved;
+
+    Widget? statusLine;
     Widget? trailing;
 
-    if (downloading) {
-      trailing = SizedBox(
-        width: 48,
-        height: 48,
-        child: Center(
-          child: SizedBox(
-            width: 26,
-            height: 26,
-            child: CircularProgressIndicator(
-              value: _downloadProgress,
-              strokeWidth: 3,
-              semanticsLabel: 'Downloading ${file.name}',
-            ),
+    switch (phase) {
+      case _RxPhase.idle:
+        break;
+      case _RxPhase.queued:
+        statusLine = Text(
+          'Waiting...',
+          style: context.text.bodyMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
           ),
-        ),
-      );
-    } else if (!saved) {
-      trailing = IconButton.filledTonal(
-        tooltip: 'Receive ${file.name}',
-        style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
-        onPressed: _downloadingId == null ? () => _receiveFile(file) : null,
-        icon: const Icon(Icons.download_rounded),
-      );
+        );
+        break;
+      case _RxPhase.downloading:
+        final double fraction = _tracker?.fileFraction ?? 0;
+        statusLine = Padding(
+          padding: const EdgeInsets.only(top: AppSpacing.xs),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              LinearProgressIndicator(value: fraction),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                'Downloading ${(fraction * 100).floor()}%',
+                style: context.text.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        );
+        break;
+      case _RxPhase.saved:
+        trailing = Icon(Icons.check_circle_rounded, color: status.success);
+        statusLine = Text(
+          message != null && message != file.name
+              ? 'Saved as $message'
+              : 'Saved',
+          style: context.text.bodyMedium?.copyWith(
+            color: status.success,
+            fontWeight: FontWeight.w700,
+          ),
+        );
+        break;
+      case _RxPhase.failed:
+        trailing = Icon(Icons.error_outline, color: scheme.error);
+        statusLine = Text(
+          message ?? 'Could not be received',
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: context.text.bodyMedium?.copyWith(color: scheme.error),
+        );
+        break;
     }
 
     return Padding(
       key: ValueKey<String>(file.id),
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: FileTile(
-        standalone: true,
-        icon: iconForFile(file.name),
-        name: file.name,
-        subtitle: Wrap(
-          spacing: AppSpacing.md,
-          runSpacing: 2,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            Text(
-              formatBytes(file.size),
-              style: context.text.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            if (saved)
-              Row(
-                mainAxisSize: MainAxisSize.min,
+      child: Row(
+        children: <Widget>[
+          Checkbox(
+            value: _selectedIds.contains(file.id),
+            onChanged: _isDownloading || saved
+                ? null
+                : (bool? value) {
+                    setState(() {
+                      if (value == true) {
+                        _selectedIds.add(file.id);
+                      } else {
+                        _selectedIds.remove(file.id);
+                      }
+                    });
+                  },
+          ),
+          Expanded(
+            child: FileTile(
+              standalone: true,
+              icon: iconForFile(file.name),
+              name: file.name,
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Icon(
-                    Icons.check_circle_rounded,
-                    size: 16,
-                    color: status.success,
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
                   Text(
-                    'Saved',
+                    formatBytes(file.size),
                     style: context.text.bodyMedium?.copyWith(
-                      color: status.success,
-                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
+                  ?statusLine,
                 ],
               ),
-          ],
-        ),
-        trailing: trailing,
+              trailing: trailing,
+            ),
+          ),
+        ],
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final bool paired = _host != null && _token != null;
+    final bool paired = _service != null;
 
     return Scaffold(
       appBar: AppBar(
@@ -1721,28 +1915,10 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
                       label: const Text('Disconnect'),
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.lg),
-                  SectionHeader(title: 'Files available (${_files.length})'),
                   const SizedBox(height: AppSpacing.md),
-                  if (_files.isEmpty && !_isLoadingFiles)
-                    const EmptyState(
-                      icon: Icons.folder_off_outlined,
-                      title: 'No files to receive',
-                      message: 'No files were selected on the sending device.',
-                    ),
-                  ..._files.map(
-                    (ReceivedFile file) =>
-                        _buildReceivedFileTile(context, file),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  Text(
-                    'Tap the download button beside a file. This device will '
-                    'then ask where to save it.',
-                    textAlign: TextAlign.center,
-                    style: context.text.bodyMedium?.copyWith(
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                  ),
+                  _buildDestinationCard(context),
+                  const SizedBox(height: AppSpacing.lg),
+                  _buildFilesSection(context),
                 ],
                 if (!paired) ...<Widget>[
                   const SizedBox(height: AppSpacing.lg),

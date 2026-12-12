@@ -8,8 +8,10 @@ import '../../platform/file_saver.dart';
 import '../../platform/file_saver_factory.dart';
 import '../../transfer/receiver_service.dart';
 import '../../transfer/transfer_models.dart';
+import '../../transfer/transfer_progress.dart';
 import '../../transfer/folder_archive_receiver.dart';
 import '../../ui/instruction_card.dart';
+import '../../ui/transfer_progress_panel.dart';
 import '../../ui/ui.dart';
 import '../../utils/file_utils.dart';
 
@@ -59,6 +61,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
   int _sessionId = 0;
 
   double _progress = 0;
+  TransferTracker? _tracker;
 
   String _status = 'Paste the pairing code from the sending device.';
   String? _errorMessage;
@@ -256,6 +259,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
       _items.clear();
       _isDownloading = false;
       _progress = 0;
+      _tracker = null;
       _errorMessage = null;
       _status = 'Disconnected. Paste a pairing code to connect again.';
     });
@@ -399,7 +403,13 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
 
     final int session = _sessionId;
 
+    final TransferTracker tracker = TransferTracker(
+      totalBytes: queue.fold<int>(0, (int sum, ReceivedFile f) => sum + f.size),
+      totalFiles: queue.length,
+    );
+
     setState(() {
+      _tracker = tracker;
       _isDownloading = true;
       _cancelRequested = false;
       _errorMessage = null;
@@ -424,6 +434,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
 
       setState(() {
         _progress = 0;
+        tracker.startFile(file.name, file.size);
         _items[file.id] = const _ItemStatus(_ItemPhase.downloading);
         _status =
             'Downloading ${file.name} '
@@ -437,10 +448,13 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
             if (!mounted || session != _sessionId) return;
 
             setState(() {
+              tracker.updateCurrent(received);
               _progress = total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0;
             });
           },
         );
+
+        tracker.finishFile();
 
         if (!mounted || session != _sessionId) return;
 
@@ -526,6 +540,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
           });
         }
       } on TransferCancelledException {
+        tracker.abandonFile();
         cancelled = true;
 
         if (mounted && session == _sessionId) {
@@ -535,6 +550,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
         }
         break;
       } catch (error) {
+        tracker.abandonFile();
         failed++;
         lastError = error.toString();
 
@@ -552,6 +568,7 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
     setState(() {
       _isDownloading = false;
       _progress = 0;
+      _tracker = null;
 
       for (final ReceivedFile file in queue) {
         if (_items[file.id]?.phase == _ItemPhase.queued) {
@@ -611,12 +628,22 @@ class _DesktopReceiverScreenState extends State<DesktopReceiverScreen> {
     }
 
     if (_isDownloading) {
-      return StatusBanner(
-        tone: StatusTone.progress,
-        title: 'Receiving files',
-        message: _status,
-        progress: _progress,
-        progressLabel: '${(_progress * 100).round()}% of this file',
+      final TransferTracker? tracker = _tracker;
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          StatusBanner(
+            tone: StatusTone.info,
+            icon: Icons.downloading_rounded,
+            title: 'Receiving files',
+            message: _status,
+          ),
+          if (tracker != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            TransferProgressPanel(tracker: tracker),
+          ],
+        ],
       );
     }
 

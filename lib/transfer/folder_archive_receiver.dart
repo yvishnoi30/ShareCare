@@ -68,13 +68,16 @@ class FolderArchiveReceiver {
     }
   }
 
-  /// Extracts an archive on Android. The user selects a destination directory
-  /// using SAF; extracted files and subfolders are copied into a new folder
-  /// within that directory. Returns the created folder name, or null when the
-  /// user cancels the destination picker.
+  /// Extracts an archive on Android into a new folder inside a SAF directory.
+  ///
+  /// When [destinationUri] is given (the folder the user already chose for
+  /// this transfer) it is used directly. Otherwise the user is asked to pick
+  /// a directory. Returns the created folder name, or null when the user
+  /// cancels the destination picker.
   static Future<String?> extractOnAndroid({
     required String zipPath,
     required String suggestedFolderName,
+    String? destinationUri,
   }) async {
     final File zip = File(zipPath);
     if (!await zip.exists()) {
@@ -85,8 +88,13 @@ class FolderArchiveReceiver {
     }
 
     final Saf saf = Saf();
-    final SafDocumentFile? destination = await saf.pickDirectory();
-    if (destination == null) return null;
+    String? targetUri = destinationUri;
+    if (targetUri == null) {
+      final SafDocumentFile? picked = await saf.pickDirectory();
+      if (picked == null) return null;
+      targetUri = picked.uri;
+    }
+    final String parentUri = targetUri;
 
     final Directory tempRoot = await getTemporaryDirectory();
     final Directory extractionRoot = await Directory(
@@ -105,10 +113,10 @@ class FolderArchiveReceiver {
       final String baseName = _safeFolderName(suggestedFolderName);
       final String uniqueName = await _nextAvailableSafFolderName(
         saf,
-        destination.uri,
+        parentUri,
         baseName,
       );
-      outputFolder = await saf.mkdirp(destination.uri, <String>[uniqueName]);
+      outputFolder = await saf.mkdirp(parentUri, <String>[uniqueName]);
 
       await for (final FileSystemEntity entity in extractionRoot.list(
         recursive: true,

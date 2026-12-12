@@ -177,3 +177,28 @@ String mimeTypeForFile(String name) {
   return mimeTypes[name.substring(dot + 1).toLowerCase()] ??
       'application/octet-stream';
 }
+
+/// "12.4 MB/s" for a speed given in bytes per second.
+String formatSpeed(double bytesPerSecond) {
+  if (bytesPerSecond <= 0) return '0 B/s';
+
+  return '${formatBytes(bytesPerSecond.round())}/s';
+}
+
+/// "45s", "3m 05s" or "1h 02m" for a time that is left.
+String formatDuration(Duration duration) {
+  final int seconds = duration.inSeconds;
+
+  if (seconds < 1) return 'under 1s';
+  if (seconds < 60) return '${seconds}s';
+
+  if (seconds < 3600) {
+    final int minutes = seconds ~/ 60;
+    final int rest = seconds % 60;
+    return '${minutes}m ${rest.toString().padLeft(2, '0')}s';
+  }
+
+  final int hours = seconds ~/ 3600;
+  final int minutes = (seconds % 3600) ~/ 60;
+  return '${hours}h ${minutes.toString().padLeft(2, '0')}m';
+}

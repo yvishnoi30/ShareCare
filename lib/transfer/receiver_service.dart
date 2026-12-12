@@ -91,10 +91,15 @@ class ReceiverService {
   }
 
   /// Downloads a file, verifies the byte count and saves it using FileSaver.
+  ///
+  /// [commitHandler] replaces the normal save step, for example to unpack a
+  /// folder archive instead of storing the ZIP.
   Future<SaveResult> receiveFile(
     ReceivedFile file, {
     TransferProgressCallback? onProgress,
     void Function(String safeName)? onDownloaded,
+    Future<SaveResult> Function(StagedFile staged, String safeName)?
+        commitHandler,
   }) async {
     if (_downloadClient != null) {
       throw const TransferException('Another download is already in progress.');
@@ -134,7 +139,7 @@ class ReceiverService {
 
       onDownloaded?.call(safeName);
 
-      return await fileSaver.commit(staged, safeName);
+      return await (commitHandler ?? fileSaver.commit)(staged, safeName);
     } on TransferException {
       if (_cancelRequested) {
         throw const TransferCancelledException();

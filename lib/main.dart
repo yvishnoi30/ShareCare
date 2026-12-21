@@ -11,6 +11,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'platform/android_file_saver.dart';
 import 'platform/file_saver.dart';
 import 'platform/platform_info.dart';
+import 'screens/app_picker_screen.dart';
 import 'screens/desktop/desktop_home_screen.dart';
 import 'transfer/folder_archive_receiver.dart';
 import 'transfer/folder_archive_service.dart';
@@ -237,6 +238,44 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Android only: choose installed apps. Each app becomes an .apk file (or
+  /// an .apks bundle for split apps) in the normal send list.
+  Future<void> _pickApps() async {
+    if (_isPickingFiles) return;
+
+    final List<PlatformFile>? apps = await Navigator.of(context)
+        .push<List<PlatformFile>>(
+          MaterialPageRoute<List<PlatformFile>>(
+            builder: (_) => const AppPickerScreen(),
+          ),
+        );
+
+    if (apps == null || apps.isEmpty || !mounted) return;
+
+    final Set<String> existing = _selectedFiles
+        .map(_fileIdentity)
+        .whereType<String>()
+        .toSet();
+
+    int added = 0;
+
+    setState(() {
+      for (final PlatformFile file in apps) {
+        final String? key = _fileIdentity(file);
+        if (key == null || existing.add(key)) {
+          _selectedFiles.add(file);
+          added++;
+        }
+      }
+    });
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('Added ${added == 1 ? '1 app' : '$added apps'}.')),
+      );
+  }
+
   Future<void> _openSender() async {
     if (_selectedFiles.isEmpty) return;
 
@@ -304,6 +343,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 8),
         ],
       ),
+      bottomNavigationBar: _buildBottomBar(context),
       body: SafeArea(
         top: false,
         child: Center(
@@ -340,6 +380,57 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Always visible at the bottom of the screen, so "Continue to connect" is
+  /// reachable no matter how many files are in the list.
+  Widget _buildBottomBar(BuildContext context) {
+    if (_selectedFiles.isEmpty) return const SizedBox.shrink();
+
+    return Material(
+      color: context.cardSurface,
+      elevation: 8,
+      child: SafeArea(
+        top: false,
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          fileCountLabel(_selectedFiles.length),
+                          style: context.text.titleSmall,
+                        ),
+                        Text(
+                          formatBytes(_totalBytes),
+                          style: context.text.bodyMedium?.copyWith(
+                            color: context.colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  FilledButton.icon(
+                    onPressed: _openSender,
+                    icon: const Icon(Icons.qr_code_2),
+                    label: const Text('Continue to connect'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -520,14 +611,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
           const SizedBox(height: AppSpacing.md),
-          PressableScale(
-            enabled: hasFiles,
-            child: FilledButton.icon(
-              onPressed: hasFiles ? _openSender : null,
-              icon: const Icon(Icons.qr_code_2),
-              label: const Text('Continue to connect'),
+          if (Platform.isAndroid) ...<Widget>[
+            OutlinedButton.icon(
+              onPressed: _isPickingFiles ? null : _pickApps,
+              icon: const Icon(Icons.apps_rounded),
+              label: const Text('Send installed apps'),
             ),
-          ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
           OutlinedButton.icon(
             onPressed: _isPickingFiles ? null : _pickFolder,
             icon: const Icon(Icons.create_new_folder_outlined),

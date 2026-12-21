@@ -7,6 +7,12 @@
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
+    <queries>
+    <intent>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+</queries>
 
     <application
         android:label="ShareCare"
@@ -38,4 +44,5 @@
             android:name="flutterEmbedding"
             android:value="2" />
     </application>
+
 </manifest>

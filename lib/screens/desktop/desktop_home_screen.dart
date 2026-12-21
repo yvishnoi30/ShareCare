@@ -15,8 +15,13 @@ import 'windows_folder_picker_dialog.dart';
 
 /// Home screen for desktop platforms.
 ///
-/// Wide windows show two panes (actions on the left, files on the right);
-/// narrow windows stack them.
+/// Wide and tall windows show two panes: actions on the left and the file
+/// list on the right. In the right pane only the list scrolls, so the add
+/// buttons stay at the top and "Continue" stays at the bottom no matter how
+/// many files are selected.
+///
+/// Narrow or short windows stack the panes in one scrolling page. The
+/// "Continue to connect" button is then pinned to the bottom of the window.
 class DesktopHomeScreen extends StatefulWidget {
   const DesktopHomeScreen({super.key});
 
@@ -25,11 +30,22 @@ class DesktopHomeScreen extends StatefulWidget {
 }
 
 class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
+  /// Minimum window width for the two-pane layout.
+  static const double _minTwoPaneWidth = 960;
+
+  /// Minimum window height for the two-pane layout. Below this the file card
+  /// would not have room for its buttons plus a usable list.
+  static const double _minTwoPaneHeight = 520;
+
+  static const double _maxContentWidth = 1240;
+
   final FileSelection _selection = FileSelection();
+  final ScrollController _listController = ScrollController();
   bool _isPicking = false;
 
   @override
   void dispose() {
+    _listController.dispose();
     _selection.dispose();
     super.dispose();
   }
@@ -230,40 +246,119 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
               builder: (BuildContext context, Widget? child) {
                 return LayoutBuilder(
                   builder: (BuildContext context, BoxConstraints constraints) {
-                    final bool wide = constraints.maxWidth >= 960;
-                    final Widget left = _buildLeftPane(context);
-                    final Widget right = _buildSelectionCard(context);
+                    final bool twoPane =
+                        constraints.maxWidth >= _minTwoPaneWidth &&
+                            constraints.maxHeight >= _minTwoPaneHeight;
 
-                    final Widget content = wide
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Expanded(flex: 5, child: left),
-                              const SizedBox(width: AppSpacing.xl),
-                              Expanded(flex: 6, child: right),
-                            ],
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              left,
-                              const SizedBox(height: AppSpacing.lg),
-                              right,
-                            ],
-                          );
-
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1240),
-                          child: content,
-                        ),
-                      ),
-                    );
+                    return twoPane
+                        ? _buildTwoPane(context)
+                        : _buildStacked(context);
                   },
                 );
               },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Wide window: the left pane scrolls on its own, and the right pane is a
+  /// card as tall as the window whose list scrolls inside it.
+  Widget _buildTwoPane(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _maxContentWidth),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(
+                flex: 5,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(right: AppSpacing.sm),
+                  child: _buildLeftPane(context),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xl),
+              Expanded(
+                flex: 6,
+                child: _buildSelectionCard(context, pinned: true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Narrow or short window: one scrolling page with a pinned bottom bar.
+  Widget _buildStacked(BuildContext context) {
+    return Column(
+      children: <Widget>[
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _maxContentWidth),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildLeftPane(context),
+                    const SizedBox(height: AppSpacing.lg),
+                    _buildSelectionCard(context, pinned: false),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_selection.isNotEmpty) _buildBottomBar(context),
+      ],
+    );
+  }
+
+  /// Always visible at the bottom of the window in the stacked layout, so
+  /// "Continue to connect" is reachable no matter how many files are listed.
+  Widget _buildBottomBar(BuildContext context) {
+    return Material(
+      color: context.cardSurface,
+      elevation: 8,
+      child: Center(
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _maxContentWidth),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        fileCountLabel(_selection.count),
+                        style: context.text.titleSmall,
+                      ),
+                      Text(
+                        formatBytes(_selection.totalBytes),
+                        style: context.text.bodyMedium?.copyWith(
+                          color: context.colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.md),
+                FilledButton.icon(
+                  onPressed: _openSender,
+                  icon: const Icon(Icons.qr_code_2),
+                  label: const Text('Continue to connect'),
+                ),
+              ],
             ),
           ),
         ),
@@ -402,13 +497,26 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
   // FILE SELECTION CARD
   // ------------------------------------------------------------
 
-  Widget _buildSelectionCard(BuildContext context) {
+  /// The "Files to send" card.
+  ///
+  /// With [pinned] true the card fills the height it is given: header and
+  /// buttons stay at the top, the list scrolls in the middle and the Continue
+  /// button stays at the bottom. With [pinned] false the card is as tall as
+  /// its content and lives inside a scrolling page (the Continue button is
+  /// then the pinned bottom bar of the page).
+  Widget _buildSelectionCard(BuildContext context, {required bool pinned}) {
     final bool hasFiles = _selection.isNotEmpty;
-    final List<PlatformFile> files = _selection.files;
+
+    const Widget emptyState = EmptyState(
+      icon: Icons.folder_open_outlined,
+      title: 'No files selected',
+      message: 'Choose Add files or Send a folder to pick what you want to share.',
+    );
 
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: pinned ? MainAxisSize.max : MainAxisSize.min,
         children: <Widget>[
           SectionHeader(
             title: 'Files to send',
@@ -456,12 +564,14 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
           ],
           const SizedBox(height: AppSpacing.md),
           if (!hasFiles)
-            const EmptyState(
-              icon: Icons.folder_open_outlined,
-              title: 'No files selected',
-              message:
-                  'Choose Add files or Send a folder to pick what you want to share.',
-            )
+            (pinned
+                ? const Expanded(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: SingleChildScrollView(child: emptyState),
+                    ),
+                  )
+                : emptyState)
           else ...<Widget>[
             Wrap(
               spacing: AppSpacing.sm,
@@ -478,52 +588,90 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
               ],
             ),
             const SizedBox(height: AppSpacing.md),
-            ...List<Widget>.generate(files.length, (int index) {
-              final PlatformFile file = files[index];
-
-              return Padding(
-                key: ValueKey<String>(file.path ?? file.name),
-                padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                child: FileTile(
-                  icon: iconForFile(file.name),
-                  name: file.name,
-                  subtitle: Text(
-                    formatBytes(file.size),
-                    style: context.text.bodyMedium?.copyWith(
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Remove ${file.name}',
-                    onPressed: () => _selection.removeAt(index),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ),
-              );
-            }),
+            if (pinned)
+              Expanded(child: _buildScrollableFileList(context))
+            else
+              ..._buildFileRows(context),
           ],
-          const SizedBox(height: AppSpacing.md),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(minimumSize: const Size(160, 48)),
-            onPressed: hasFiles ? _openSender : null,
-            icon: const Icon(Icons.qr_code_2),
-            label: Text(
-              hasFiles
-                  ? 'Continue with ${fileCountLabel(_selection.count)}'
-                  : 'Continue to connect',
-            ),
-          ),
-          if (!hasFiles) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              'Select at least one file to continue.',
-              textAlign: TextAlign.center,
-              style: context.text.bodyMedium?.copyWith(
-                color: context.colors.onSurfaceVariant,
+          if (pinned) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size(160, 48)),
+              onPressed: hasFiles ? _openSender : null,
+              icon: const Icon(Icons.qr_code_2),
+              label: Text(
+                hasFiles
+                    ? 'Continue with ${fileCountLabel(_selection.count)}'
+                    : 'Continue to connect',
               ),
             ),
+            if (!hasFiles) ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                'Select at least one file to continue.',
+                textAlign: TextAlign.center,
+                style: context.text.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+            ],
           ],
         ],
+      ),
+    );
+  }
+
+  /// The file list for the two-pane layout. It scrolls inside the card.
+  Widget _buildScrollableFileList(BuildContext context) {
+    final List<PlatformFile> files = _selection.files;
+
+    return Scrollbar(
+      controller: _listController,
+      thumbVisibility: true,
+      child: ListView.builder(
+        controller: _listController,
+        padding: const EdgeInsets.only(right: AppSpacing.md),
+        itemCount: files.length,
+        itemBuilder: (BuildContext context, int index) =>
+            _buildFileRow(context, files, index),
+      ),
+    );
+  }
+
+  /// The file list for the stacked layout. It is part of the scrolling page.
+  List<Widget> _buildFileRows(BuildContext context) {
+    final List<PlatformFile> files = _selection.files;
+
+    return List<Widget>.generate(
+      files.length,
+      (int index) => _buildFileRow(context, files, index),
+    );
+  }
+
+  Widget _buildFileRow(
+    BuildContext context,
+    List<PlatformFile> files,
+    int index,
+  ) {
+    final PlatformFile file = files[index];
+
+    return Padding(
+      key: ValueKey<String>(file.path ?? file.name),
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: FileTile(
+        icon: iconForFile(file.name),
+        name: file.name,
+        subtitle: Text(
+          formatBytes(file.size),
+          style: context.text.bodyMedium?.copyWith(
+            color: context.colors.onSurfaceVariant,
+          ),
+        ),
+        trailing: IconButton(
+          tooltip: 'Remove ${file.name}',
+          onPressed: () => _selection.removeAt(index),
+          icon: const Icon(Icons.close_rounded),
+        ),
       ),
     );
   }

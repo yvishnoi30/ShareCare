@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
 import 'package:path_provider/path_provider.dart';
@@ -58,7 +59,7 @@ class FolderArchiveReceiver {
     await output.create(recursive: false);
 
     try {
-      await extractFileToDisk(zip.path, output.path, maxSize: maxExpandedBytes);
+      await _extractInBackground(zip.path, output.path);
       return output.path;
     } catch (_) {
       try {
@@ -104,11 +105,7 @@ class FolderArchiveReceiver {
     SafDocumentFile? outputFolder;
 
     try {
-      await extractFileToDisk(
-        zip.path,
-        extractionRoot.path,
-        maxSize: maxExpandedBytes,
-      );
+      await _extractInBackground(zip.path, extractionRoot.path);
 
       final String baseName = _safeFolderName(suggestedFolderName);
       final String uniqueName = await _nextAvailableSafFolderName(
@@ -180,6 +177,13 @@ class FolderArchiveReceiver {
         }
       } catch (_) {}
     }
+  }
+
+  // Unzips off the main isolate so large folders do not freeze the screen.
+  static Future<void> _extractInBackground(String zipPath, String outputPath) {
+    return Isolate.run(
+      () => extractFileToDisk(zipPath, outputPath, maxSize: maxExpandedBytes),
+    );
   }
 
   static Future<Directory> _nextAvailableDirectory(

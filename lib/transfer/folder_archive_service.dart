@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 
 import 'package:archive/archive_io.dart';
@@ -33,9 +34,8 @@ class FolderBrowserItem {
 /// - Windows/macOS ZIP creation walks the tree incrementally and stores files
 ///   without recompressing already-compressed media, avoiding an extra full
 ///   directory copy and reducing CPU time.
-/// - Android writes SAF documents directly into the ZIP through temporary
-///   file descriptors. It no longer copies every document to a staging tree
-///   and then reads that entire tree a second time to create the ZIP.
+/// - Android copies one SAF document at a time to a temporary file, adds it
+///   to the ZIP and deletes the copy. No full staging tree is created.
 /// - iOS remains delegated to its existing native folder-picker channel; its
 ///   native implementation must be optimized separately.
 ///
@@ -233,15 +233,47 @@ class FolderArchiveService {
       _join(temp.path, 'sharecare_${stamp}_$folderName.zip'),
     );
 
+    await _zipAndroidInBackground(
+      RootIsolateToken.instance!,
+      selected.uri,
+      zipFile.path,
+      temp.path,
+      stamp,
+    );
+
+    return _asPlatformFile(zipFile, '$folderName.sharecare-folder.zip');
+  }
+
+  // Kept separate so the isolate closure captures only sendable values.
+  static Future<void> _zipAndroidInBackground(
+    RootIsolateToken token,
+    String rootUri,
+    String zipPath,
+    String tempPath,
+    String stamp,
+  ) {
+    return Isolate.run(() async {
+      BackgroundIsolateBinaryMessenger.ensureInitialized(token);
+      await _zipSafTree(rootUri, File(zipPath), tempPath, stamp);
+    });
+  }
+
+  static Future<void> _zipSafTree(
+    String rootUri,
+    File zipFile,
+    String tempPath,
+    String stamp,
+  ) async {
+    final Saf saf = Saf();
     final ZipFileEncoder encoder = ZipFileEncoder();
     encoder.create(zipFile.path, level: ZipFileEncoder.store);
-    int fallbackIndex = 0;
+    int entryIndex = 0;
 
     try {
       // Walk one directory at a time. SAF's list() returns child metadata in
       // one native query, unlike issuing a separate metadata request per file.
       final List<_SafDirectoryTask> pending = <_SafDirectoryTask>[
-        _SafDirectoryTask(uri: selected.uri, relativePath: ''),
+        _SafDirectoryTask(uri: rootUri, relativePath: ''),
       ];
 
       while (pending.isNotEmpty) {
@@ -266,49 +298,20 @@ class FolderArchiveService {
               ),
             );
           } else {
-            // Use the provider's live descriptor path. This avoids copying the
-            // original file into a staging directory before zipping it.
-            SafOpenFd? descriptor;
-            File? fallbackFile;
-            try {
-              descriptor = await saf.openFileDescriptor(child.uri, 'r');
-            } on SafException {
-              // A few document providers do not expose raw descriptors. Keep
-              // those providers working with a one-file temporary fallback.
-              fallbackFile = File(
-                _join(
-                  temp.path,
-                  'sharecare_${stamp}_fallback_${fallbackIndex++}_'
-                      '${_safeName(child.name)}',
-                ),
-              );
-              try {
-                await saf.copyToLocalFile(child.uri, fallbackFile.path);
-              } catch (_) {
-                try {
-                  if (await fallbackFile.exists()) {
-                    await fallbackFile.delete();
-                  }
-                } catch (_) {}
-                rethrow;
-              }
-            }
+            // Copy through the Storage Access Framework, then zip the copy.
+            // Re-opening /proc/self/fd/N fails with "Permission denied" on
+            // many devices, so descriptor paths are not used. Only one
+            // temporary copy exists at a time.
+            final File copy = File(
+              _join(tempPath, 'sharecare_${stamp}_entry_${entryIndex++}'),
+            );
 
             try {
-              final File sourceFile = descriptor != null
-                  ? File(descriptor.path)
-                  : fallbackFile!;
-              await encoder.addFile(
-                sourceFile,
-                relativePath,
-                ZipFileEncoder.store,
-              );
+              await saf.copyToLocalFile(child.uri, copy.path);
+              await encoder.addFile(copy, relativePath, ZipFileEncoder.store);
             } finally {
-              if (descriptor != null) {
-                await saf.closeFileDescriptor(descriptor.fd);
-              }
-              if (fallbackFile != null && await fallbackFile.exists()) {
-                await fallbackFile.delete();
+              if (await copy.exists()) {
+                await copy.delete();
               }
             }
           }
@@ -316,10 +319,6 @@ class FolderArchiveService {
       }
 
       await encoder.close();
-      return await _asPlatformFile(
-        zipFile,
-        '$folderName.sharecare-folder.zip',
-      );
     } catch (_) {
       try {
         await encoder.close();
@@ -339,7 +338,15 @@ class FolderArchiveService {
   // STREAMED PATH-BASED ZIP CREATION
   // ------------------------------------------------------------
 
-  static Future<void> _writeZip(Directory source, File zipFile) async {
+  static Future<void> _writeZip(Directory source, File zipFile) {
+    return _writeZipInBackground(source.path, zipFile.path);
+  }
+
+  static Future<void> _writeZipInBackground(String from, String to) {
+    return Isolate.run(() => _zipDirectory(Directory(from), File(to)));
+  }
+
+  static Future<void> _zipDirectory(Directory source, File zipFile) async {
     final ZipFileEncoder encoder = ZipFileEncoder();
 
     // Store entries instead of spending CPU recompressing JPEG, PNG, MP4,

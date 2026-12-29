@@ -11,6 +11,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'platform/android_file_saver.dart';
 import 'platform/file_saver.dart';
 import 'platform/platform_info.dart';
+import 'platform/transfer_keep_alive.dart';
 import 'screens/app_picker_screen.dart';
 import 'screens/desktop/desktop_home_screen.dart';
 import 'transfer/folder_archive_receiver.dart';
@@ -197,6 +198,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
+      await TransferKeepAlive.hold('package');
       final PlatformFile? archive =
           await FolderArchiveService.pickAndCreateZip();
 
@@ -230,6 +232,7 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     } finally {
+      await TransferKeepAlive.release('package');
       if (mounted) {
         setState(() {
           _isPickingFiles = false;
@@ -729,6 +732,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   void dispose() {
     _pairingSubscription?.cancel();
     _senderService.dispose();
+    TransferKeepAlive.release('send');
     super.dispose();
   }
 
@@ -746,6 +750,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     try {
       await _senderService.start();
       if (!mounted) return;
+      await TransferKeepAlive.hold('send');
+      if (!mounted) {
+        await TransferKeepAlive.release('send');
+        return;
+      }
 
       setState(() {
         _status = _senderService.localAddress == null
@@ -772,6 +781,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   Future<void> _stopSender() async {
     await _senderService.stop();
+    await TransferKeepAlive.release('send');
     if (!mounted) return;
 
     setState(() {
@@ -1493,90 +1503,96 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
     String? lastError;
     bool cancelled = false;
 
-    for (int index = 0; index < queue.length; index++) {
-      final ReceivedFile file = queue[index];
+    try {
+      await TransferKeepAlive.hold('receive');
 
-      if (_cancelRequested || !mounted || session != _sessionId) {
-        cancelled = true;
-        break;
-      }
+      for (int index = 0; index < queue.length; index++) {
+        final ReceivedFile file = queue[index];
 
-      setState(() {
-        tracker.startFile(file.name, file.size);
-        _items[file.id] = const _RxStatus(_RxPhase.downloading);
-        _status =
-            'Downloading ${file.name} (${index + 1} of ${queue.length})...';
-      });
-
-      try {
-        final bool isArchive = FolderArchiveReceiver.isFolderArchiveName(
-          file.name,
-        );
-
-        final SaveResult result = await service.receiveFile(
-          file,
-          onProgress: (int received, int total) {
-            if (!mounted || session != _sessionId) return;
-
-            setState(() {
-              tracker.updateCurrent(received);
-            });
-          },
-          onDownloaded: (String safeName) {
-            if (!mounted || session != _sessionId) return;
-
-            setState(() {
-              _status = isArchive
-                  ? 'Extracting $safeName...'
-                  : 'Saving $safeName...';
-            });
-          },
-          commitHandler: isArchive ? _commitFolderArchive : null,
-        );
-
-        tracker.finishFile();
-
-        if (!mounted || session != _sessionId) return;
-
-        if (result.wasSaved) {
-          saved++;
-
-          setState(() {
-            _items[file.id] = _RxStatus(
-              _RxPhase.saved,
-              message: isArchive
-                  ? 'Extracted to ${result.savedName}'
-                  : result.savedName,
-            );
-            _selectedIds.remove(file.id);
-          });
-        } else {
-          setState(() {
-            _items[file.id] = const _RxStatus(_RxPhase.idle);
-          });
+        if (_cancelRequested || !mounted || session != _sessionId) {
+          cancelled = true;
+          break;
         }
-      } on TransferCancelledException {
-        tracker.abandonFile();
-        cancelled = true;
 
-        if (mounted && session == _sessionId) {
-          setState(() {
-            _items[file.id] = const _RxStatus(_RxPhase.idle);
-          });
-        }
-        break;
-      } catch (error) {
-        tracker.abandonFile();
-        failed++;
-        lastError = error.toString();
-
-        if (!mounted || session != _sessionId) return;
-
-        final String message = lastError;
         setState(() {
-          _items[file.id] = _RxStatus(_RxPhase.failed, message: message);
+          tracker.startFile(file.name, file.size);
+          _items[file.id] = const _RxStatus(_RxPhase.downloading);
+          _status =
+              'Downloading ${file.name} (${index + 1} of ${queue.length})...';
         });
+
+        try {
+          final bool isArchive = FolderArchiveReceiver.isFolderArchiveName(
+            file.name,
+          );
+
+          final SaveResult result = await service.receiveFile(
+            file,
+            onProgress: (int received, int total) {
+              if (!mounted || session != _sessionId) return;
+
+              setState(() {
+                tracker.updateCurrent(received);
+              });
+            },
+            onDownloaded: (String safeName) {
+              if (!mounted || session != _sessionId) return;
+
+              setState(() {
+                _status = isArchive
+                    ? 'Extracting $safeName...'
+                    : 'Saving $safeName...';
+              });
+            },
+            commitHandler: isArchive ? _commitFolderArchive : null,
+          );
+
+          tracker.finishFile();
+
+          if (!mounted || session != _sessionId) return;
+
+          if (result.wasSaved) {
+            saved++;
+
+            setState(() {
+              _items[file.id] = _RxStatus(
+                _RxPhase.saved,
+                message: isArchive
+                    ? 'Extracted to ${result.savedName}'
+                    : result.savedName,
+              );
+              _selectedIds.remove(file.id);
+            });
+          } else {
+            setState(() {
+              _items[file.id] = const _RxStatus(_RxPhase.idle);
+            });
+          }
+        } on TransferCancelledException {
+          tracker.abandonFile();
+          cancelled = true;
+
+          if (mounted && session == _sessionId) {
+            setState(() {
+              _items[file.id] = const _RxStatus(_RxPhase.idle);
+            });
+          }
+          break;
+        } catch (error) {
+          tracker.abandonFile();
+          failed++;
+          lastError = error.toString();
+
+          if (!mounted || session != _sessionId) return;
+
+          final String message = lastError;
+          setState(() {
+            _items[file.id] = _RxStatus(_RxPhase.failed, message: message);
+          });
+        }
       }
+    } finally {
+      await TransferKeepAlive.release('receive');
     }
 
     if (!mounted || session != _sessionId) return;
